@@ -20,7 +20,6 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📈</text></svg>">
   <link rel="apple-touch-icon" id="appleTouchIcon" href="">
   <script>
-    // Generate a crisp 180x180 PNG icon for iOS Home Screen bookmarks
     (function() {
       try {
         const c = document.createElement("canvas");
@@ -361,6 +360,7 @@
 
   <script>
     const REPO_RAW = "https://raw.githubusercontent.com/matchup-pulse/matchup-pulse.github.io/refs/heads/main";
+    const REGISTER_WORKER_URL = "https://matchup-pulse-register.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.workers.dev";
     const SPORT_LABELS = {
       ffl: "🏈 Fantasy Football",
       fba: "🏀 Fantasy Basketball",
@@ -577,7 +577,6 @@
         clearDisplay(`Fetching ${activeTeam.name}...`);
       }
 
-      // Enrich with real ESPN team & opponent names if leagueId is known
       if (activeTeam.leagueId) {
         lookupRealEspnNames(activeTeam.sport, activeTeam.leagueId, activeTeam.teamId).then(names => {
           if (!names) return;
@@ -842,6 +841,15 @@
       saved.push(newTeam);
       localStorage.setItem("mp_user_teams", JSON.stringify(saved));
       localStorage.setItem("mp_active_team", newTeam.id);
+
+      // Register team with GitHub Actions via Cloudflare Worker for 24/7 CSV graph logging
+      if (REGISTER_WORKER_URL && !REGISTER_WORKER_URL.includes("YOUR_SUBDOMAIN")) {
+        fetch(REGISTER_WORKER_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sport, leagueId, teamId, name })
+        }).catch(() => {});
+      }
 
       document.getElementById("inPasteUrl").value = "";
       document.getElementById("pasteStatus").textContent = "";
