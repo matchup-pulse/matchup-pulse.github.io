@@ -4,5 +4,11 @@
     "leagueId": "2112230685",
     "teamId": 1,
     "name": "Wacko Armadillos"
+  },
+  {
+    "sport": "ffl",
+    "leagueId": "139425201",
+    "teamId": 3,
+    "name": "Josiah's Krazy Fightin Chickens"
   }
 ]
