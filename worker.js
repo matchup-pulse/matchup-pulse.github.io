@@ -8,6 +8,14 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: cors });
 
+    const token = (env.GH_TOKEN || "").trim();
+    if (!token) {
+      return new Response(JSON.stringify({ ok: false, error: "GH_TOKEN is empty/undefined in Worker env" }), {
+        status: 500,
+        headers: { ...cors, "Content-Type": "application/json" }
+      });
+    }
+
     const { sport, leagueId, teamId, name } = await request.json();
     if (!["ffl", "fba", "fhl", "flb"].includes(sport) || !/^\d+$/.test(String(leagueId)) || !Number.isInteger(Number(teamId))) {
       return new Response("Invalid team payload", { status: 400, headers: cors });
@@ -16,7 +24,7 @@ export default {
     const ghRes = await fetch("https://api.github.com/repos/matchup-pulse/matchup-pulse.github.io/dispatches", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${env.GH_TOKEN}`,
+        "Authorization": `token ${token}`,
         "Accept": "application/vnd.github+json",
         "User-Agent": "MatchupPulse-Registrar"
       },
@@ -31,7 +39,14 @@ export default {
       })
     });
 
-    return new Response(JSON.stringify({ ok: ghRes.ok, status: ghRes.status }), {
+    const ghText = await ghRes.text();
+    return new Response(JSON.stringify({
+      ok: ghRes.ok,
+      status: ghRes.status,
+      tokenPrefix: token.slice(0, 4),
+      tokenLen: token.length,
+      ghBody: ghText
+    }), {
       status: ghRes.ok ? 200 : 502,
       headers: { ...cors, "Content-Type": "application/json" }
     });
