@@ -1,0 +1,57 @@
+name: Register New Team
+
+on:
+  repository_dispatch:
+    types: [register-team]
+
+permissions:
+  contents: write
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add team to teams.json
+        env:
+          SPORT: ${{ github.event.client_payload.sport }}
+          LEAGUE_ID: ${{ github.event.client_payload.leagueId }}
+          TEAM_ID: ${{ github.event.client_payload.teamId }}
+          TEAM_NAME: ${{ github.event.client_payload.name }}
+        run: |
+          python3 - << 'EOF'
+          import json, os
+
+          path = "teams.json"
+          if os.path.exists(path):
+              with open(path, "r") as f:
+                  data = json.load(f)
+          else:
+              data = []
+
+          entry = {
+              "sport": os.environ["SPORT"],
+              "leagueId": str(os.environ["LEAGUE_ID"]),
+              "teamId": int(os.environ["TEAM_ID"]),
+              "name": os.environ["TEAM_NAME"]
+          }
+
+          if not any(
+              t.get("sport") == entry["sport"]
+              and str(t.get("leagueId")) == entry["leagueId"]
+              and int(t.get("teamId")) == entry["teamId"]
+              for t in data
+          ):
+              data.append(entry)
+              with open(path, "w") as f:
+                  json.dump(data, f, indent=2)
+          EOF
+
+      - name: Commit updated teams.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add teams.json
+          git diff --staged --quiet || git commit -m "Register team ${{ github.event.client_payload.sport }}_${{ github.event.client_payload.leagueId }}_${{ github.event.client_payload.teamId }}"
+          git push
