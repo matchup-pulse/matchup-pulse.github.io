@@ -7,5 +7,11 @@
     "teamId": 1,
     "seasonId": 2026,
     "csvFile": "win_prob_log.csv"
+  },
+  {
+    "sport": "ffl",
+    "leagueId": "2112230685",
+    "teamId": 1,
+    "name": "Wacko Armadillos"
   }
 ]
