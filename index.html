@@ -360,7 +360,7 @@
 
   <script>
     const REPO_RAW = "https://raw.githubusercontent.com/matchup-pulse/matchup-pulse.github.io/refs/heads/main";
-    const REGISTER_WORKER_URL = "https://matchup-pulse-register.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.workers.dev";
+    const REGISTER_WORKER_URL = "https://matchup-pulse-register.whi1201.workers.dev";
     const SPORT_LABELS = {
       ffl: "🏈 Fantasy Football",
       fba: "🏀 Fantasy Basketball",
@@ -843,13 +843,11 @@
       localStorage.setItem("mp_active_team", newTeam.id);
 
       // Register team with GitHub Actions via Cloudflare Worker for 24/7 CSV graph logging
-      if (REGISTER_WORKER_URL && !REGISTER_WORKER_URL.includes("YOUR_SUBDOMAIN")) {
-        fetch(REGISTER_WORKER_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sport, leagueId, teamId, name })
-        }).catch(() => {});
-      }
+      fetch(REGISTER_WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sport, leagueId, teamId, name })
+      }).catch(() => {});
 
       document.getElementById("inPasteUrl").value = "";
       document.getElementById("pasteStatus").textContent = "";
