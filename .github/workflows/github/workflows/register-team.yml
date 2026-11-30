@@ -1,0 +1,61 @@
+name: Register New Team
+
+on:
+  repository_dispatch:
+    types: [register-team]
+
+permissions:
+  contents: write
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests
+      - name: Add team to teams.json
+        env:
+          SPORT: ${{ github.event.client_payload.sport }}
+          LEAGUE_ID: ${{ github.event.client_payload.leagueId }}
+          TEAM_ID: ${{ github.event.client_payload.teamId }}
+          TEAM_NAME: ${{ github.event.client_payload.name }}
+        run: |
+          python - << 'EOF'
+          import json, os
+
+          sport = os.environ["SPORT"]
+          league_id = os.environ["LEAGUE_ID"]
+          team_id = int(os.environ["TEAM_ID"])
+          name = os.environ["TEAM_NAME"]
+          tid = f"{sport}_{league_id}_{team_id}"
+
+          teams = json.load(open("teams.json")) if os.path.isfile("teams.json") else []
+          if not any(t.get("id") == tid or (t.get("sport") == sport and str(t.get("leagueId")) == league_id and int(t.get("teamId", 0)) == team_id) for t in teams):
+              teams.append({
+                  "id": tid,
+                  "name": name,
+                  "sport": sport,
+                  "leagueId": league_id,
+                  "teamId": team_id,
+                  "csvFile": f"logs/{tid}.csv"
+              })
+              with open("teams.json", "w") as f:
+                  json.dump(teams, f, indent=2)
+          EOF
+      - name: Run immediate first snapshot
+        env:
+          LEAGUE_ID: ${{ secrets.LEAGUE_ID }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          SWID: ${{ secrets.SWID }}
+          ESPN_S2: ${{ secrets.ESPN_S2 }}
+        run: python tracker.py
+      - name: Commit updated registry and logs
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add teams.json win_prob_log.csv logs/ || true
+          git commit -m "Register team ${{ github.event.client_payload.sport }}_${{ github.event.client_payload.leagueId }}_${{ github.event.client_payload.teamId }}" || exit 0
+          git push
