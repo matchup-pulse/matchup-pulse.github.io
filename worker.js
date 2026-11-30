@@ -10,7 +10,7 @@ export default {
 
     const token = (env.GH_TOKEN || "").trim();
     if (!token) {
-      return new Response(JSON.stringify({ ok: false, error: "GH_TOKEN is empty/undefined in Worker env" }), {
+      return new Response(JSON.stringify({ ok: false, error: "Missing GH_TOKEN" }), {
         status: 500,
         headers: { ...cors, "Content-Type": "application/json" }
       });
@@ -39,14 +39,7 @@ export default {
       })
     });
 
-    const ghText = await ghRes.text();
-    return new Response(JSON.stringify({
-      ok: ghRes.ok,
-      status: ghRes.status,
-      tokenPrefix: token.slice(0, 4),
-      tokenLen: token.length,
-      ghBody: ghText
-    }), {
+    return new Response(JSON.stringify({ ok: ghRes.ok, status: ghRes.status }), {
       status: ghRes.ok ? 200 : 502,
       headers: { ...cors, "Content-Type": "application/json" }
     });
