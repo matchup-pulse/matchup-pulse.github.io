@@ -43,5 +43,19 @@ export default {
       status: ghRes.ok ? 200 : 502,
       headers: { ...cors, "Content-Type": "application/json" }
     });
+  },
+
+  async scheduled(event, env, ctx) {
+    const token = (env.GH_TOKEN || "").trim();
+    if (!token) return;
+    await fetch("https://api.github.com/repos/matchup-pulse/matchup-pulse.github.io/actions/workflows/track.yml/dispatches", {
+      method: "POST",
+      headers: {
+        "Authorization": `token ${token}`,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "MatchupPulse-Cron"
+      },
+      body: JSON.stringify({ ref: "main" })
+    });
   }
 };
