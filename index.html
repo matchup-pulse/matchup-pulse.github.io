@@ -283,9 +283,9 @@
     </div>
 
     <div class="stats-grid">
-      <div class="stat-pill"><div class="k">Peak Win%</div><div class="v" id="peakProb" style="color: var(--green);">--%</div></div>
-      <div class="stat-pill"><div class="k">Low Win%</div><div class="v" id="lowProb" style="color: var(--red);">--%</div></div>
-      <div class="stat-pill"><div class="k">Proj Margin</div><div class="v" id="projMargin">--</div></div>
+      <div class="stat-pill"><div class="k" id="peakLabel">Peak Win%</div><div class="v" id="peakProb" style="color: var(--green);">--%</div></div>
+      <div class="stat-pill"><div class="k" id="lowLabel">Low Win%</div><div class="v" id="lowProb" style="color: var(--red);">--%</div></div>
+      <div class="stat-pill"><div class="k" id="marginLabel">Proj Margin</div><div class="v" id="projMargin">--</div></div>
     </div>
 
     <div class="footer">
@@ -442,11 +442,12 @@
       if (!leagueId || !teamId) return null;
       try {
         const season = getCurrentSeason(sport);
-        const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${sport}/seasons/${season}/segments/0/leagues/${leagueId}?view=mTeam&view=mMatchupScore`;
+        const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${sport}/seasons/${season}/segments/0/leagues/${leagueId}?view=mTeam&view=mMatchupScore&view=mSettings`;
         const res = await fetch(url);
         if (!res.ok) return null;
         const data = await res.json();
 
+        const scoringType = data.settings?.scoringSettings?.scoringType || "H2H_POINTS";
         const teamMap = {};
         for (const t of (data.teams || [])) {
           const fullName = t.name || `${t.location || ""} ${t.nickname || ""}`.trim() || t.abbrev || `Team #${t.id}`;
@@ -455,17 +456,36 @@
 
         const myName = teamMap[Number(teamId)] || null;
         let oppName = null;
-        const wk = data.scoringPeriodId;
-        for (const m of (data.schedule || [])) {
-          if (m.matchupPeriodId !== wk) continue;
-          const h = m.home || {}, a = m.away || {};
-          if (h.teamId === Number(teamId)) { oppName = teamMap[a.teamId] || null; break; }
-          if (a.teamId === Number(teamId)) { oppName = teamMap[h.teamId] || null; break; }
+
+        if (scoringType === "ROTO") {
+          let bestId = null, bestPts = -1;
+          for (const t of (data.teams || [])) {
+            if (t.id !== Number(teamId) && (t.points ?? 0) > bestPts) {
+              bestPts = t.points ?? 0;
+              bestId = t.id;
+            }
+          }
+          oppName = bestId ? `Leader (${teamMap[bestId]})` : "Roto Leader";
+        } else {
+          const wk = data.scoringPeriodId;
+          for (const m of (data.schedule || [])) {
+            if (m.matchupPeriodId !== wk) continue;
+            const h = m.home || {}, a = m.away || {};
+            if (h.teamId === Number(teamId)) { oppName = teamMap[a.teamId] || null; break; }
+            if (a.teamId === Number(teamId)) { oppName = teamMap[h.teamId] || null; break; }
+          }
         }
-        return { myName, oppName };
+        return { myName, oppName, scoringType };
       } catch (e) {
         return null;
       }
+    }
+
+    function getFormatTag(scoringType) {
+      if (!scoringType) return "";
+      if (scoringType === "ROTO") return " • Roto";
+      if (scoringType.includes("CATEGORY")) return " • H2H Cats";
+      return "";
     }
 
     function clearDisplay(msg) {
@@ -493,18 +513,6 @@
     function loadTeamsFromStorage() {
       const params = new URLSearchParams(window.location.search);
       let saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]");
-
-      if (params.get("owner") === "1" && !saved.some(t => t.id === "primary")) {
-        saved.unshift({
-          id: "primary",
-          name: "My Team",
-          sport: "ffl",
-          leagueId: "",
-          teamId: 1,
-          csvFile: "win_prob_log.csv"
-        });
-        localStorage.setItem("mp_user_teams", JSON.stringify(saved));
-      }
 
       if (params.get("league") && params.get("team")) {
         const sport = params.get("sport") || "ffl";
@@ -556,8 +564,8 @@
       sel.style.display = "inline-block";
       document.getElementById("activeTeamName").textContent = activeTeam.name;
       document.getElementById("myLabel").textContent = activeTeam.name;
-      document.getElementById("oppLabel").textContent = activeTeam.oppName || "Opponent";
-      document.getElementById("sportLabel").textContent = SPORT_LABELS[activeTeam.sport] || "🏆 Fantasy";
+      document.getElementById("oppLabel").textContent = activeTeam.oppName || (activeTeam.scoringType === "ROTO" ? "Roto Leader" : "Opponent");
+      document.getElementById("sportLabel").textContent = (SPORT_LABELS[activeTeam.sport] || "🏆 Fantasy") + getFormatTag(activeTeam.scoringType);
 
       sel.innerHTML = teams.map(t =>
         `<option value="${t.id}" ${t.id === activeTeam.id ? "selected" : ""}>${t.name} (${t.sport.toUpperCase()})</option>`
@@ -589,9 +597,15 @@
             activeTeam.oppName = names.oppName;
             changed = true;
           }
+          if (names.scoringType && activeTeam.scoringType !== names.scoringType) {
+            activeTeam.scoringType = names.scoringType;
+            changed = true;
+          }
           if (changed) {
             persistUpdatedTeam(activeTeam);
             renderTeamDropdown();
+            const wSel = document.getElementById("weekSelect");
+            if (wSel.value) renderWeek(Number(wSel.value));
           }
         });
       }
@@ -620,7 +634,8 @@
       if (weeks.length > 0) {
         const prevSelectedWeek = Number(wSel.value);
         wSel.style.display = "inline-block";
-        wSel.innerHTML = weeks.map(w => `<option value="${w}">Wk ${w}</option>`).join("");
+        const periodPrefix = activeTeam.scoringType === "ROTO" ? "Day " : "Wk ";
+        wSel.innerHTML = weeks.map(w => `<option value="${w}">${periodPrefix}${w}</option>`).join("");
         const targetWeek = weeks.includes(prevSelectedWeek) ? prevSelectedWeek : weeks[0];
         wSel.value = targetWeek;
         wSel.onchange = () => renderWeek(Number(wSel.value));
@@ -634,17 +649,55 @@
       const snap = [];
       try {
         const season = getCurrentSeason(team.sport);
-        const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${team.sport}/seasons/${season}/segments/0/leagues/${team.leagueId}?view=mMatchupScore&view=mScoreboard`;
+        const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${team.sport}/seasons/${season}/segments/0/leagues/${team.leagueId}?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings`;
         const res = await fetch(url);
         if (!res.ok) return snap;
         const data = await res.json();
-        const wk = data.scoringPeriodId;
+        const wk = data.scoringPeriodId || 1;
+        const scoringSettings = data.settings?.scoringSettings || {};
+        const scoringType = scoringSettings.scoringType || "H2H_POINTS";
+        const numCats = scoringSettings.scoringItems?.length || 9;
+        team.scoringType = scoringType;
+
+        if (scoringType === "ROTO") {
+          const teamsList = data.teams || [];
+          const meTeam = teamsList.find(t => t.id === Number(team.teamId));
+          if (!meTeam) return snap;
+          const myPts = Number((meTeam.points ?? 0).toFixed(1));
+          const others = teamsList.filter(t => t.id !== Number(team.teamId)).map(t => t.points ?? 0);
+          const leaderPts = Number((others.length ? Math.max(...others) : myPts).toFixed(1));
+          const maxPossible = (teamsList.length || 10) * numCats;
+          const pct = Math.min(99.9, Math.max(0.1, Number(((myPts / Math.max(1, maxPossible)) * 100).toFixed(1))));
+          snap.push({ timestamp: "Live Now", week: wk, my_live: myPts, opp_live: leaderPts, my_proj: maxPossible, opp_proj: leaderPts, win_pct: pct });
+          return snap;
+        }
+
         for (const m of (data.schedule || [])) {
           if (m.matchupPeriodId !== wk) continue;
           const h = m.home || {}, a = m.away || {};
           if (h.teamId !== Number(team.teamId) && a.teamId !== Number(team.teamId)) continue;
           const me = h.teamId === Number(team.teamId) ? h : a;
           const opp = me === h ? a : h;
+
+          if (scoringType.includes("CATEGORY")) {
+            const myCum = me.cumulativeScore || {};
+            const oppCum = opp.cumulativeScore || {};
+            const wins = Number(myCum.wins ?? 0);
+            const losses = Number(myCum.losses ?? oppCum.wins ?? 0);
+            const ties = Number(myCum.ties ?? 0);
+            const wp = me.winProbability != null
+              ? (me.winProbability <= 1 ? me.winProbability * 100 : me.winProbability)
+              : Math.min(99, Math.max(1, 50 + (wins - losses) * 12));
+            snap.push({
+              timestamp: "Live Now", week: wk,
+              my_live: wins, opp_live: losses,
+              my_proj: Number((wins + 0.5 * ties).toFixed(1)),
+              opp_proj: Number((losses + 0.5 * ties).toFixed(1)),
+              win_pct: Number(wp.toFixed(1))
+            });
+            break;
+          }
+
           const myLive = me.totalPointsLive ?? me.totalPoints ?? 0;
           const oppLive = opp.totalPointsLive ?? opp.totalPoints ?? 0;
           const myProj = me.totalProjectedPointsLive ?? myLive;
@@ -665,6 +718,9 @@
       const prev = rows.length > 1 ? rows[rows.length - 2] : latest;
       const diff = latest.win_pct - prev.win_pct;
 
+      const isCat = activeTeam?.scoringType?.includes("CATEGORY");
+      const isRoto = activeTeam?.scoringType === "ROTO";
+
       const heroEl = document.getElementById("heroProb");
       heroEl.textContent = latest.win_pct.toFixed(1) + "%";
       heroEl.style.color = latest.win_pct >= 50 ? "#34d399" : "#fb7185";
@@ -674,20 +730,44 @@
       else if (diff < -0.05) { badge.className = "delta-badge delta-down"; badge.textContent = `▼ ${diff.toFixed(1)}%`; }
       else { badge.className = "delta-badge delta-flat"; badge.textContent = "— 0.0%"; }
 
-      document.getElementById("myScore").textContent = latest.my_live.toFixed(2);
-      document.getElementById("oppScore").textContent = latest.opp_live.toFixed(2);
-      document.getElementById("myProj").textContent = `Proj: ${latest.my_proj.toFixed(1)}`;
-      document.getElementById("oppProj").textContent = `Proj: ${latest.opp_proj.toFixed(1)}`;
+      if (isCat) {
+        const ties = Math.max(0, Math.round((latest.my_proj - latest.my_live) * 2));
+        document.getElementById("myScore").textContent = `${Math.round(latest.my_live)} Cats`;
+        document.getElementById("oppScore").textContent = `${Math.round(latest.opp_live)} Cats`;
+        document.getElementById("myProj").textContent = `Tied: ${ties}`;
+        document.getElementById("oppProj").textContent = `Tied: ${ties}`;
+        document.getElementById("marginLabel").textContent = "Cat Lead";
+        const catDiff = Math.round(latest.my_live - latest.opp_live);
+        const marginEl = document.getElementById("projMargin");
+        marginEl.textContent = (catDiff >= 0 ? "+" : "") + catDiff;
+        marginEl.style.color = catDiff >= 0 ? "#34d399" : "#fb7185";
+      } else if (isRoto) {
+        document.getElementById("myScore").textContent = `${latest.my_live.toFixed(1)} pts`;
+        document.getElementById("oppScore").textContent = `${latest.opp_live.toFixed(1)} pts`;
+        document.getElementById("myProj").textContent = `Max: ${latest.my_proj.toFixed(0)}`;
+        document.getElementById("oppProj").textContent = `Leader Pace`;
+        document.getElementById("marginLabel").textContent = "Roto Gap";
+        const rotoDiff = latest.my_live - latest.opp_live;
+        const marginEl = document.getElementById("projMargin");
+        marginEl.textContent = (rotoDiff >= 0 ? "+" : "") + rotoDiff.toFixed(1);
+        marginEl.style.color = rotoDiff >= 0 ? "#34d399" : "#fb7185";
+      } else {
+        document.getElementById("myScore").textContent = latest.my_live.toFixed(2);
+        document.getElementById("oppScore").textContent = latest.opp_live.toFixed(2);
+        document.getElementById("myProj").textContent = `Proj: ${latest.my_proj.toFixed(1)}`;
+        document.getElementById("oppProj").textContent = `Proj: ${latest.opp_proj.toFixed(1)}`;
+        document.getElementById("marginLabel").textContent = "Proj Margin";
+        const margin = latest.my_proj - latest.opp_proj;
+        const marginEl = document.getElementById("projMargin");
+        marginEl.textContent = (margin >= 0 ? "+" : "") + margin.toFixed(1);
+        marginEl.style.color = margin >= 0 ? "#34d399" : "#fb7185";
+      }
+
       document.getElementById("probBar").style.width = `${Math.min(100, Math.max(0, latest.win_pct))}%`;
 
       const probs = rows.map(r => r.win_pct);
       document.getElementById("peakProb").textContent = Math.max(...probs).toFixed(1) + "%";
       document.getElementById("lowProb").textContent = Math.min(...probs).toFixed(1) + "%";
-
-      const margin = latest.my_proj - latest.opp_proj;
-      const marginEl = document.getElementById("projMargin");
-      marginEl.textContent = (margin >= 0 ? "+" : "") + margin.toFixed(1);
-      marginEl.style.color = margin >= 0 ? "#34d399" : "#fb7185";
 
       document.getElementById("stepCount").textContent = `t = 1 to ${rows.length}`;
       document.getElementById("lastUpdated").textContent = `Updated ${latest.timestamp}`;
@@ -721,7 +801,12 @@
                 title: items => `t = ${items[0].label} • ${rows[items[0].dataIndex].timestamp}`,
                 label: item => {
                   const r = rows[item.dataIndex];
-                  return [`Win Prob: ${r.win_pct.toFixed(1)}%`, `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`];
+                  const scoreLine = isCat
+                    ? `Cats: ${Math.round(r.my_live)} – ${Math.round(r.opp_live)}`
+                    : isRoto
+                    ? `Roto Pts: ${r.my_live.toFixed(1)} (Leader: ${r.opp_live.toFixed(1)})`
+                    : `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`;
+                  return [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
                 }
               }
             }
@@ -825,16 +910,18 @@
       if (!leagueId || !teamId) return alert("Please enter both League ID and Team ID (or paste your ESPN URL above).");
 
       let oppName = null;
+      let scoringType = null;
       const names = await lookupRealEspnNames(sport, leagueId, teamId);
       if (names) {
         if (!name && names.myName) name = names.myName;
         if (names.oppName) oppName = names.oppName;
+        if (names.scoringType) scoringType = names.scoringType;
       }
       if (!name) name = `Team #${teamId}`;
 
       const newTeam = {
         id: `${sport}_${leagueId}_${teamId}`,
-        name, oppName, sport, leagueId, teamId,
+        name, oppName, scoringType, sport, leagueId, teamId,
         csvFile: `logs/${sport}_${leagueId}_${teamId}.csv`
       };
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
