@@ -112,7 +112,7 @@ def poll_team(team, is_manual, status_cache):
                     if float(last[2]) == my_live and float(last[3]) == opp_live and float(last[6]) == win_pct:
                         already_logged_same = True
 
-        if not is_manual and not live_now and already_logged_same:
+        if already_logged_same and not live_now:
             print(f"[{sport}] No live games and score unchanged for {team.get('name')}. Skipping.")
             return
 
