@@ -17,10 +17,8 @@ SPORT_CONFIG = {
 def fallback_season(sport):
     """Fallback season year if scoreboard API is unreachable."""
     now = datetime.now(timezone.utc)
-    # NFL season starts in Aug/Sep and runs through Feb of the next year (uses start year)
     if sport == "ffl":
         return now.year if now.month >= 7 else now.year - 1
-    # NBA/NHL span two calendar years and ESPN indexes them by the ending year
     if sport in ("fba", "fhl"):
         return now.year + 1 if now.month >= 8 else now.year
     return now.year
@@ -52,13 +50,13 @@ def estimate_win_prob(my_proj, opp_proj, my_live, opp_live):
     z_score = (my_proj - opp_proj) / combined_std
     return round(0.5 * (1.0 + math.erf(z_score / math.sqrt(2.0))) * 100, 1)
 
-def poll_team(team, is_manual, status_cache):
+def poll_team(team, status_cache):
     sport = team.get("sport", "ffl")
     league_id = str(team.get("leagueId") or os.environ.get("LEAGUE_ID", ""))
     team_id = int(team.get("teamId") or os.environ.get("TEAM_ID", 1))
     csv_file = team.get("csvFile") or f"logs/{sport}_{league_id}_{team_id}.csv"
 
-    if not league_id:
+    if not league_id or league_id == "YOUR_LEAGUE_ID":
         return
 
     if sport not in status_cache:
@@ -66,8 +64,6 @@ def poll_team(team, is_manual, status_cache):
     live_now, detected_season = status_cache[sport]
     season_id = int(team.get("seasonId") or detected_season)
 
-    # Fast exit if no games are live in this sport (unless triggered manually)
-    # Still run one final pass if the last logged entry hasn't captured final post-game scores
     os.makedirs(os.path.dirname(csv_file) or ".", exist_ok=True)
     url = f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{sport}/seasons/{season_id}/segments/0/leagues/{league_id}"
     cookies = {}
@@ -126,17 +122,14 @@ def poll_team(team, is_manual, status_cache):
         break
 
 def main():
-    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    teams = []
-    if os.path.isfile(TEAMS_FILE):
-        with open(TEAMS_FILE, "r") as f:
-            teams = json.load(f)
-    if not teams:
-        teams = [{"id": "primary", "name": "My Team", "sport": "ffl", "csvFile": "win_prob_log.csv"}]
+    if not os.path.isfile(TEAMS_FILE):
+        return
+    with open(TEAMS_FILE, "r") as f:
+        teams = json.load(f)
 
     status_cache = {}
     for team in teams:
-        poll_team(team, is_manual, status_cache)
+        poll_team(team, status_cache)
 
 if __name__ == "__main__":
     main()
