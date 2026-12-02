@@ -456,6 +456,8 @@
 
         const myName = teamMap[Number(teamId)] || null;
         let oppName = null;
+        const oppByWeek = {};
+        const wk = data.scoringPeriodId;
 
         if (scoringType === "ROTO") {
           let bestId = null, bestPts = -1;
@@ -467,15 +469,19 @@
           }
           oppName = bestId ? `Leader (${teamMap[bestId]})` : "Roto Leader";
         } else {
-          const wk = data.scoringPeriodId;
           for (const m of (data.schedule || [])) {
-            if (m.matchupPeriodId !== wk) continue;
             const h = m.home || {}, a = m.away || {};
-            if (h.teamId === Number(teamId)) { oppName = teamMap[a.teamId] || null; break; }
-            if (a.teamId === Number(teamId)) { oppName = teamMap[h.teamId] || null; break; }
+            let weekOpp = null;
+            if (h.teamId === Number(teamId)) weekOpp = teamMap[a.teamId] || null;
+            else if (a.teamId === Number(teamId)) weekOpp = teamMap[h.teamId] || null;
+
+            if (weekOpp && m.matchupPeriodId != null) {
+              oppByWeek[m.matchupPeriodId] = weekOpp;
+              if (m.matchupPeriodId === wk) oppName = weekOpp;
+            }
           }
         }
-        return { myName, oppName, scoringType };
+        return { myName, oppName, oppByWeek, scoringType };
       } catch (e) {
         return null;
       }
@@ -564,7 +570,11 @@
       sel.style.display = "inline-block";
       document.getElementById("activeTeamName").textContent = activeTeam.name;
       document.getElementById("myLabel").textContent = activeTeam.name;
-      document.getElementById("oppLabel").textContent = activeTeam.oppName || (activeTeam.scoringType === "ROTO" ? "Roto Leader" : "Opponent");
+      const selectedWeek = Number(document.getElementById("weekSelect").value);
+      const currentOpp = (selectedWeek && activeTeam.oppByWeek?.[selectedWeek])
+        || activeTeam.oppName
+        || (activeTeam.scoringType === "ROTO" ? "Roto Leader" : "Opponent");
+      document.getElementById("oppLabel").textContent = currentOpp;
       document.getElementById("sportLabel").textContent = (SPORT_LABELS[activeTeam.sport] || "🏆 Fantasy") + getFormatTag(activeTeam.scoringType);
 
       sel.innerHTML = teams.map(t =>
@@ -595,6 +605,10 @@
           }
           if (names.oppName && activeTeam.oppName !== names.oppName) {
             activeTeam.oppName = names.oppName;
+            changed = true;
+          }
+          if (names.oppByWeek && JSON.stringify(activeTeam.oppByWeek || {}) !== JSON.stringify(names.oppByWeek)) {
+            activeTeam.oppByWeek = names.oppByWeek;
             changed = true;
           }
           if (names.scoringType && activeTeam.scoringType !== names.scoringType) {
@@ -720,6 +734,11 @@
 
       const isCat = activeTeam?.scoringType?.includes("CATEGORY");
       const isRoto = activeTeam?.scoringType === "ROTO";
+
+      const weekOpp = activeTeam?.oppByWeek?.[weekNum]
+        || activeTeam?.oppName
+        || (isRoto ? "Roto Leader" : "Opponent");
+      document.getElementById("oppLabel").textContent = weekOpp;
 
       const heroEl = document.getElementById("heroProb");
       heroEl.textContent = latest.win_pct.toFixed(1) + "%";
@@ -910,18 +929,20 @@
       if (!leagueId || !teamId) return alert("Please enter both League ID and Team ID (or paste your ESPN URL above).");
 
       let oppName = null;
+      let oppByWeek = {};
       let scoringType = null;
       const names = await lookupRealEspnNames(sport, leagueId, teamId);
       if (names) {
         if (!name && names.myName) name = names.myName;
         if (names.oppName) oppName = names.oppName;
+        if (names.oppByWeek) oppByWeek = names.oppByWeek;
         if (names.scoringType) scoringType = names.scoringType;
       }
       if (!name) name = `Team #${teamId}`;
 
       const newTeam = {
         id: `${sport}_${leagueId}_${teamId}`,
-        name, oppName, scoringType, sport, leagueId, teamId,
+        name, oppName, oppByWeek, scoringType, sport, leagueId, teamId,
         csvFile: `logs/${sport}_${leagueId}_${teamId}.csv`
       };
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
