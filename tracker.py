@@ -2,214 +2,237 @@ import csv
 import json
 import math
 import os
-from datetime import datetime, timezone, timedelta
-import requests
+from datetime import datetime, timezone
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
-TEAMS_FILE = "teams.json"
+TEAMS_CONFIG_PATH = "teams.json"
+LOGS_DIR = "logs"
+CSV_HEADER = ["timestamp", "week", "my_live", "opp_live", "my_proj", "opp_proj", "win_pct"]
 
-SPORT_CONFIG = {
-    "ffl": {"scoreboard": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"},
-    "fba": {"scoreboard": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"},
-    "fhl": {"scoreboard": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard"},
-    "flb": {"scoreboard": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard"},
-}
 
-def fallback_season(sport):
-    """Fallback season year if scoreboard API is unreachable."""
-    now = datetime.now(timezone.utc)
+def get_current_season(sport: str, now: datetime) -> int:
+    year = now.year
+    month = now.month
     if sport == "ffl":
-        return now.year if now.month >= 7 else now.year - 1
+        return year if month >= 7 else year - 1
     if sport in ("fba", "fhl"):
-        return now.year + 1 if now.month >= 8 else now.year
-    return now.year
+        return year + 1 if month >= 8 else year
+    return year
 
-def get_sport_status(sport):
-    """Returns (is_live, active_season_year) directly from ESPN's live scoreboard."""
-    url = SPORT_CONFIG.get(sport, {}).get("scoreboard")
-    season = fallback_season(sport)
-    if not url:
-        return True, season
+
+def fetch_league_json(sport: str, season: int, league_id: str) -> dict | None:
+    url = (
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{sport}"
+        f"/seasons/{season}/segments/0/leagues/{league_id}"
+        "?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings&view=mTeam"
+    )
+    req = Request(
+        url,
+        headers={
+            "User-Agent": "MatchupPulseTracker/1.0",
+            "Accept": "application/json",
+        },
+    )
     try:
-        sb = requests.get(url, timeout=15).json()
-        leagues = sb.get("leagues", [])
-        if leagues and leagues[0].get("season", {}).get("year"):
-            season = int(leagues[0]["season"]["year"])
-        for event in sb.get("events", []):
-            if event.get("status", {}).get("type", {}).get("state", "") == "in":
-                return True, season
-        return False, season
-    except Exception:
-        return True, season
+        with urlopen(req, timeout=20) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as err:
+        print(f"[WARN] Failed fetching {sport} league {league_id} (season {season}): {err}")
+        return None
 
-def estimate_points_win_prob(my_proj, opp_proj, my_live, opp_live):
-    my_rem = max(0.0, my_proj - my_live)
-    opp_rem = max(0.0, opp_proj - opp_live)
-    if my_rem == 0 and opp_rem == 0:
-        return 100.0 if my_live > opp_live else (0.0 if my_live < opp_live else 50.0)
-    combined_std = max(2.5, math.sqrt((my_rem + opp_rem) * 5.2))
-    z_score = (my_proj - opp_proj) / combined_std
-    return round(0.5 * (1.0 + math.erf(z_score / math.sqrt(2.0))) * 100, 1)
 
-def estimate_cat_win_prob(wins, losses, ties, total_cats):
-    """Estimates H2H category matchup win% from current category margin and undecided/tied categories."""
-    margin = wins - losses
-    undecided = max(0, total_cats - wins - losses)
-    if undecided == 0:
-        return 100.0 if margin > 0 else (0.0 if margin < 0 else 50.0)
-    # Approximate remaining category swings as a normal distribution around current margin
-    std = max(1.15, math.sqrt(undecided * 0.55))
-    z_score = margin / std
-    return round(0.5 * (1.0 + math.erf(z_score / math.sqrt(2.0))) * 100, 1)
-
-def estimate_roto_win_prob(my_pts, leader_pts, max_pts, games_pct=0.5):
-    """Estimates Roto title/pace probability based on Roto points gap and max possible points."""
-    if max_pts <= 0:
-        return 50.0
-    if my_pts >= leader_pts:
-        lead = my_pts - leader_pts
-        std = max(3.0, max_pts * 0.08 * max(0.2, 1.0 - games_pct))
-        z = (lead + std * 0.35) / std
-    else:
-        gap = leader_pts - my_pts
-        std = max(3.0, max_pts * 0.12 * max(0.2, 1.0 - games_pct))
-        z = -gap / std
-    prob = 0.5 * (1.0 + math.erf(z / math.sqrt(2.0))) * 100
+def estimate_h2h_points_win_prob(my_proj: float, opp_proj: float, my_live: float, opp_live: float) -> float:
+    margin = my_proj - opp_proj
+    # Scale logistic spread dynamically based on total projected points
+    scale = max(12.0, (abs(my_proj) + abs(opp_proj)) * 0.08)
+    prob = 100.0 / (1.0 + math.exp(-margin / scale))
     return round(min(99.9, max(0.1, prob)), 1)
 
-def extract_metrics(data, team_id):
-    """Extracts (current_week, my_live, opp_live, my_proj, opp_proj, win_pct) across Points, Categories, and Roto."""
-    current_week = data.get("scoringPeriodId", 1)
+
+def estimate_h2h_cats_win_prob(wins: int, losses: int, ties: int, num_cats: int) -> float:
+    diff = wins - losses
+    scale = max(1.5, num_cats * 0.22)
+    prob = 100.0 / (1.0 + math.exp(-diff / scale))
+    return round(min(99.9, max(0.1, prob)), 1)
+
+
+def estimate_roto_win_prob(my_pts: float, leader_pts: float, max_possible: float) -> float:
+    if max_possible <= 0:
+        return 50.0
+    ratio = my_pts / max_possible
+    return round(min(99.9, max(0.1, ratio * 100.0)), 1)
+
+
+def extract_metrics(data: dict, team_id: int) -> tuple[int, float, float, float, float, float] | None:
     scoring_settings = data.get("settings", {}).get("scoringSettings", {})
     scoring_type = scoring_settings.get("scoringType", "H2H_POINTS")
-    num_cats = len(scoring_settings.get("scoringItems", [])) or 9
+    scoring_items = scoring_settings.get("scoringItems", [])
+    num_cats = len(scoring_items) if scoring_items else 9
+
+    status = data.get("status", {})
+    current_matchup_period = status.get("currentMatchupPeriod") or data.get("scoringPeriodId") or 1
+    current_scoring_period = data.get("scoringPeriodId") or current_matchup_period
+
     teams_list = data.get("teams", [])
 
-    # 1. Rotisserie (Season-long standings points, no weekly matchup)
-    if scoring_type == "ROTO":
+    # 1. Roto & Season-Long Total Points Leagues
+    if scoring_type in ("ROTO", "SEASON_POINTS", "POINTS"):
         me_team = next((t for t in teams_list if t.get("id") == team_id), None)
         if not me_team:
             return None
         my_pts = round(float(me_team.get("points", 0.0)), 1)
         others = [float(t.get("points", 0.0)) for t in teams_list if t.get("id") != team_id]
         leader_pts = round(max(others) if others else my_pts, 1)
-        max_possible = float(len(teams_list) * num_cats) if teams_list else 100.0
+        max_possible = (
+            float(len(teams_list) * num_cats)
+            if (scoring_type == "ROTO" and teams_list)
+            else max(my_pts, leader_pts, 1.0)
+        )
         win_pct = estimate_roto_win_prob(my_pts, leader_pts, max_possible)
-        return current_week, my_pts, leader_pts, round(max_possible, 1), leader_pts, win_pct
+        return int(current_scoring_period), my_pts, leader_pts, round(max_possible, 1), leader_pts, win_pct
 
-    # 2. Head-to-Head (Points or Categories)
-    for matchup in data.get("schedule", []):
-        if matchup.get("matchupPeriodId") != current_week:
+    # 2. Head-to-Head Matchups (H2H Points, H2H Categories, H2H Most Categories)
+    schedule = data.get("schedule", [])
+    target_matchup = None
+    for m in schedule:
+        mp_id = m.get("matchupPeriodId")
+        if mp_id not in (current_matchup_period, current_scoring_period):
             continue
-        home, away = matchup.get("home", {}), matchup.get("away", {})
-        if team_id not in (home.get("teamId"), away.get("teamId")):
-            continue
+        h = m.get("home") or {}
+        a = m.get("away") or {}
+        if h.get("teamId") == team_id or a.get("teamId") == team_id:
+            target_matchup = m
+            # Prefer exact match on current_matchup_period
+            if mp_id == current_matchup_period:
+                break
 
-        me = home if home.get("teamId") == team_id else away
-        opp = away if me is home else home
-        espn_wp = me.get("winProbability")
+    # Team is on a bye week or schedule has not started
+    if not target_matchup:
+        return None
 
-        if "CATEGORY" in scoring_type:
-            my_cum = me.get("cumulativeScore") or {}
-            opp_cum = opp.get("cumulativeScore") or {}
-            wins = int(my_cum.get("wins", 0))
-            losses = int(my_cum.get("losses", opp_cum.get("wins", 0)))
-            ties = int(my_cum.get("ties", 0))
-            total_cats = max(num_cats, wins + losses + ties)
+    h = target_matchup.get("home") or {}
+    a = target_matchup.get("away") or {}
+    if h.get("teamId") is None or a.get("teamId") is None:
+        return None
 
-            my_live = float(wins)
-            opp_live = float(losses)
-            my_proj = round(wins + 0.5 * ties, 1)
-            opp_proj = round(losses + 0.5 * ties, 1)
+    me = h if h.get("teamId") == team_id else a
+    opp = a if me is h else h
+    period_num = int(target_matchup.get("matchupPeriodId") or current_matchup_period)
 
-            if espn_wp is not None:
-                win_pct = round(espn_wp * 100 if espn_wp <= 1.0 else espn_wp, 1)
-            else:
-                win_pct = estimate_cat_win_prob(wins, losses, ties, total_cats)
+    # 2a. Head-to-Head Categories
+    if "CATEGORY" in scoring_type:
+        my_cum = me.get("cumulativeScore") or {}
+        opp_cum = opp.get("cumulativeScore") or {}
+        wins = int(my_cum.get("wins", 0))
+        losses = int(my_cum.get("losses", opp_cum.get("wins", 0)))
+        ties = int(my_cum.get("ties", 0))
 
-            return current_week, my_live, opp_live, my_proj, opp_proj, win_pct
-
-        # Default: H2H Points
-        my_live = round(me.get("totalPointsLive", me.get("totalPoints", 0.0)), 2)
-        opp_live = round(opp.get("totalPointsLive", opp.get("totalPoints", 0.0)), 2)
-        my_proj = round(me.get("totalProjectedPointsLive", my_live), 2)
-        opp_proj = round(opp.get("totalProjectedPointsLive", opp_live), 2)
-
-        if espn_wp is not None:
-            win_pct = round(espn_wp * 100 if espn_wp <= 1.0 else espn_wp, 1)
+        raw_wp = me.get("winProbability")
+        if raw_wp is not None:
+            win_pct = round(float(raw_wp) * 100.0 if float(raw_wp) <= 1.0 else float(raw_wp), 1)
         else:
-            win_pct = estimate_points_win_prob(my_proj, opp_proj, my_live, opp_live)
+            win_pct = estimate_h2h_cats_win_prob(wins, losses, ties, num_cats)
 
-        return current_week, my_live, opp_live, my_proj, opp_proj, win_pct
+        my_proj_cats = round(wins + 0.5 * ties, 1)
+        opp_proj_cats = round(losses + 0.5 * ties, 1)
+        return period_num, float(wins), float(losses), my_proj_cats, opp_proj_cats, win_pct
 
-    return None
+    # 2b. Head-to-Head Points
+    my_live = round(float(me.get("totalPointsLive") if me.get("totalPointsLive") is not None else me.get("totalPoints", 0.0)), 2)
+    opp_live = round(float(opp.get("totalPointsLive") if opp.get("totalPointsLive") is not None else opp.get("totalPoints", 0.0)), 2)
+    my_proj = round(float(me.get("totalProjectedPointsLive") if me.get("totalProjectedPointsLive") is not None else my_live), 2)
+    opp_proj = round(float(opp.get("totalProjectedPointsLive") if opp.get("totalProjectedPointsLive") is not None else opp_live), 2)
 
-def poll_team(team, status_cache):
-    sport = team.get("sport", "ffl")
-    league_id = str(team.get("leagueId") or os.environ.get("LEAGUE_ID", ""))
-    team_id = int(team.get("teamId") or os.environ.get("TEAM_ID", 1))
-    csv_file = team.get("csvFile") or f"logs/{sport}_{league_id}_{team_id}.csv"
+    raw_wp = me.get("winProbability")
+    if raw_wp is not None:
+        win_pct = round(float(raw_wp) * 100.0 if float(raw_wp) <= 1.0 else float(raw_wp), 1)
+    else:
+        win_pct = estimate_h2h_points_win_prob(my_proj, opp_proj, my_live, opp_live)
 
-    if not league_id or league_id == "YOUR_LEAGUE_ID":
-        return
+    return period_num, my_live, opp_live, my_proj, opp_proj, win_pct
 
-    if sport not in status_cache:
-        status_cache[sport] = get_sport_status(sport)
-    live_now, detected_season = status_cache[sport]
-    season_id = int(team.get("seasonId") or detected_season)
 
-    os.makedirs(os.path.dirname(csv_file) or ".", exist_ok=True)
-    url = f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{sport}/seasons/{season_id}/segments/0/leagues/{league_id}"
-    cookies = {}
-    if team.get("id") == "primary" and os.environ.get("SWID"):
-        cookies = {"SWID": os.environ["SWID"], "espn_s2": os.environ.get("ESPN_S2", "")}
-
-    resp = requests.get(
-        url,
-        params={"view": ["mMatchupScore", "mScoreboard", "mBoxscore", "mSettings", "mStandings"]},
-        cookies=cookies,
-        timeout=20
-    )
-    if resp.status_code != 200:
-        print(f"Skipping {team.get('name')} ({resp.status_code})")
-        return
-    data = resp.json()
-
-    extracted = extract_metrics(data, team_id)
-    if not extracted:
-        return
-    current_week, my_live, opp_live, my_proj, opp_proj, win_pct = extracted
-
-    already_logged_same = False
-    if os.path.isfile(csv_file):
-        with open(csv_file, "r") as f:
+def should_append_row(csv_path: str, new_row: list) -> bool:
+    if not os.path.exists(csv_path):
+        return True
+    try:
+        with open(csv_path, "r", encoding="utf-8", newline="") as f:
             rows = list(csv.reader(f))
-            wk_rows = [r for r in rows[1:] if len(r) >= 7 and int(r[1]) == current_week]
-            if wk_rows:
-                last = wk_rows[-1]
-                if float(last[2]) == my_live and float(last[3]) == opp_live and float(last[6]) == win_pct:
-                    already_logged_same = True
+        if len(rows) <= 1:
+            return True
+        last = rows[-1]
+        # Compare [week, my_live, opp_live, my_proj, opp_proj, win_pct]
+        if len(last) >= 7:
+            last_vals = [float(x) for x in last[1:7]]
+            curr_vals = [float(x) for x in new_row[1:7]]
+            if last_vals == curr_vals:
+                return False
+    except (OSError, ValueError):
+        return True
+    return True
 
-    if already_logged_same and not live_now:
-        print(f"[{sport}] No live games and score unchanged for {team.get('name')}. Skipping.")
-        return
 
-    now = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
-    file_exists = os.path.isfile(csv_file)
-    with open(csv_file, "a", newline="") as f:
+def append_csv_row(csv_path: str, row: list) -> None:
+    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+    file_exists = os.path.exists(csv_path)
+    with open(csv_path, "a", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         if not file_exists:
-            writer.writerow(["timestamp", "week", "my_live", "opp_live", "my_proj", "opp_proj", "win_pct"])
-        writer.writerow([now, current_week, my_live, opp_live, my_proj, opp_proj, win_pct])
+            writer.writerow(CSV_HEADER)
+        writer.writerow(row)
 
-def main():
-    if not os.path.isfile(TEAMS_FILE):
+
+def main() -> None:
+    if not os.path.exists(TEAMS_CONFIG_PATH):
+        print(f"[INFO] {TEAMS_CONFIG_PATH} not found. Nothing to track.")
         return
-    with open(TEAMS_FILE, "r") as f:
-        teams = json.load(f)
 
-    status_cache = {}
-    for team in teams:
-        poll_team(team, status_cache)
+    with open(TEAMS_CONFIG_PATH, "r", encoding="utf-8") as f:
+        config = json.load(f)
+
+    teams = config if isinstance(config, list) else config.get("teams", [])
+    if not teams:
+        print("[INFO] No teams configured in teams.json.")
+        return
+
+    now_utc = datetime.now(timezone.utc)
+    timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    league_cache: dict[tuple[str, int, str], dict | None] = {}
+
+    for entry in teams:
+        sport = str(entry.get("sport", "ffl")).lower().strip()
+        league_id = str(entry.get("leagueId", "")).strip()
+        team_id = int(entry.get("teamId", 0))
+        if not league_id or not team_id:
+            continue
+
+        season = int(entry.get("season") or get_current_season(sport, now_utc))
+        cache_key = (sport, season, league_id)
+        if cache_key not in league_cache:
+            league_cache[cache_key] = fetch_league_json(sport, season, league_id)
+
+        league_data = league_cache[cache_key]
+        if not league_data:
+            continue
+
+        metrics = extract_metrics(league_data, team_id)
+        if not metrics:
+            print(f"[SKIP] {sport}_{league_id}_{team_id}: No active matchup (possibly on bye).")
+            continue
+
+        week, my_live, opp_live, my_proj, opp_proj, win_pct = metrics
+        csv_file = entry.get("csvFile") or os.path.join(LOGS_DIR, f"{sport}_{league_id}_{team_id}.csv")
+        row = [timestamp_str, week, my_live, opp_live, my_proj, opp_proj, win_pct]
+
+        if should_append_row(csv_file, row):
+            append_csv_row(csv_file, row)
+            print(f"[LOGGED] {csv_file} -> Wk {week}: {my_live} vs {opp_live} ({win_pct}%)")
+        else:
+            print(f"[UNCHANGED] {csv_file} -> Wk {week}: no score/win% delta.")
+
 
 if __name__ == "__main__":
     main()
