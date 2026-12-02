@@ -141,6 +141,7 @@
     .delta-up { background: var(--green-glow); color: #34d399; }
     .delta-down { background: var(--red-glow); color: #fb7185; }
     .delta-flat { background: rgba(148, 163, 184, 0.15); color: var(--text-muted); }
+    .delta-bye { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
 
     .matchup-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-top: 16px; }
     .team-block { display: flex; flex-direction: column; min-width: 0; flex: 1; }
@@ -160,7 +161,14 @@
     .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; padding: 0 4px; }
     .chart-title { font-size: 0.85rem; font-weight: 700; }
     .chart-sub { font-size: 0.74rem; color: var(--text-muted); }
-    .chart-wrapper { height: 255px; width: 100%; }
+    .chart-wrapper { height: 255px; width: 100%; position: relative; }
+    .bye-empty-state {
+      display: none; height: 100%; align-items: center; justify-content: center;
+      flex-direction: column; text-align: center; color: var(--text-muted); padding: 16px;
+    }
+    .bye-empty-state .bye-icon { font-size: 2rem; margin-bottom: 8px; }
+    .bye-empty-state .bye-title { font-size: 0.95rem; font-weight: 700; color: var(--text-main); margin-bottom: 4px; }
+    .bye-empty-state .bye-sub { font-size: 0.78rem; line-height: 1.4; max-width: 280px; }
 
     /* Stats Grid */
     .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
@@ -279,6 +287,11 @@
       </div>
       <div class="chart-wrapper">
         <canvas id="winChart"></canvas>
+        <div class="bye-empty-state" id="byeEmptyState">
+          <div class="bye-icon">🛋️</div>
+          <div class="bye-title">On Bye This Week</div>
+          <div class="bye-sub">No head-to-head opponent this scoring period. Use the week dropdown above to view past matchups.</div>
+        </div>
       </div>
     </div>
 
@@ -457,6 +470,7 @@
         const myName = teamMap[Number(teamId)] || null;
         let oppName = null;
         const oppByWeek = {};
+        const byeWeeks = [];
         const wk = data.scoringPeriodId;
 
         if (scoringType === "ROTO") {
@@ -469,19 +483,34 @@
           }
           oppName = bestId ? `Leader (${teamMap[bestId]})` : "Roto Leader";
         } else {
+          const allMatchupWeeks = new Set();
           for (const m of (data.schedule || [])) {
+            if (m.matchupPeriodId != null) allMatchupWeeks.add(m.matchupPeriodId);
             const h = m.home || {}, a = m.away || {};
             let weekOpp = null;
-            if (h.teamId === Number(teamId)) weekOpp = teamMap[a.teamId] || null;
-            else if (a.teamId === Number(teamId)) weekOpp = teamMap[h.teamId] || null;
+            if (h.teamId === Number(teamId) && a.teamId != null) weekOpp = teamMap[a.teamId] || null;
+            else if (a.teamId === Number(teamId) && h.teamId != null) weekOpp = teamMap[h.teamId] || null;
 
             if (weekOpp && m.matchupPeriodId != null) {
               oppByWeek[m.matchupPeriodId] = weekOpp;
               if (m.matchupPeriodId === wk) oppName = weekOpp;
             }
           }
+          for (const p of allMatchupWeeks) {
+            if (!oppByWeek[p]) {
+              oppByWeek[p] = "ON BYE";
+              byeWeeks.push(p);
+            }
+          }
+          if (wk != null && !oppByWeek[wk]) {
+            oppByWeek[wk] = "ON BYE";
+            if (!byeWeeks.includes(wk)) byeWeeks.push(wk);
+          }
+          if (oppByWeek[wk] === "ON BYE") oppName = "ON BYE";
         }
-        return { myName, oppName, oppByWeek, scoringType };
+
+        const isBye = scoringType !== "ROTO" && wk != null && oppByWeek[wk] === "ON BYE";
+        return { myName, oppName, oppByWeek, byeWeeks, currentWeek: wk, isBye, scoringType };
       } catch (e) {
         return null;
       }
@@ -494,7 +523,13 @@
       return "";
     }
 
+    function setChartVisibility(showCanvas) {
+      document.getElementById("winChart").style.display = showCanvas ? "block" : "none";
+      document.getElementById("byeEmptyState").style.display = showCanvas ? "none" : "flex";
+    }
+
     function clearDisplay(msg) {
+      setChartVisibility(true);
       document.getElementById("heroProb").textContent = "--%";
       document.getElementById("heroProb").style.color = "#f8fafc";
       const badge = document.getElementById("deltaBadge");
@@ -514,6 +549,38 @@
       document.getElementById("weekSelect").style.display = "none";
       document.getElementById("lastUpdated").textContent = msg || "Add a team to start tracking.";
       if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
+    }
+
+    function renderByeWeek(weekNum) {
+      if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
+      setChartVisibility(false);
+
+      const heroEl = document.getElementById("heroProb");
+      heroEl.textContent = "ON BYE";
+      heroEl.style.color = "#38bdf8";
+
+      const badge = document.getElementById("deltaBadge");
+      badge.className = "delta-badge delta-bye";
+      badge.textContent = `Wk ${weekNum} Bye`;
+
+      document.getElementById("oppLabel").textContent = "Opponent";
+      document.getElementById("myScore").textContent = "BYE";
+      document.getElementById("oppScore").textContent = "—";
+      document.getElementById("myProj").textContent = "No matchup scheduled";
+      document.getElementById("oppProj").textContent = "Resting this week";
+      document.getElementById("probBar").style.width = "100%";
+
+      document.getElementById("peakLabel").textContent = "Peak Win%";
+      document.getElementById("lowLabel").textContent = "Low Win%";
+      document.getElementById("marginLabel").textContent = "Status";
+      document.getElementById("peakProb").textContent = "—";
+      document.getElementById("lowProb").textContent = "—";
+      const marginEl = document.getElementById("projMargin");
+      marginEl.textContent = "BYE";
+      marginEl.style.color = "#38bdf8";
+
+      document.getElementById("stepCount").textContent = `Wk ${weekNum} • Bye`;
+      document.getElementById("lastUpdated").textContent = `${activeTeam.name} is on bye for Week ${weekNum}`;
     }
 
     function loadTeamsFromStorage() {
@@ -574,7 +641,7 @@
       const currentOpp = (selectedWeek && activeTeam.oppByWeek?.[selectedWeek])
         || activeTeam.oppName
         || (activeTeam.scoringType === "ROTO" ? "Roto Leader" : "Opponent");
-      document.getElementById("oppLabel").textContent = currentOpp;
+      document.getElementById("oppLabel").textContent = currentOpp === "ON BYE" ? "Opponent" : currentOpp;
       document.getElementById("sportLabel").textContent = (SPORT_LABELS[activeTeam.sport] || "🏆 Fantasy") + getFormatTag(activeTeam.scoringType);
 
       sel.innerHTML = teams.map(t =>
@@ -588,6 +655,30 @@
       };
     }
 
+    function populateWeekDropdownAndRender(preferredWeek = null) {
+      const wSel = document.getElementById("weekSelect");
+      const weekSet = new Set(allRows.map(r => r.week));
+      if (activeTeam?.isBye && activeTeam?.currentWeek != null) {
+        weekSet.add(Number(activeTeam.currentWeek));
+      }
+      const weeks = [...weekSet].sort((a, b) => b - a);
+
+      if (weeks.length > 0) {
+        wSel.style.display = "inline-block";
+        const periodPrefix = activeTeam.scoringType === "ROTO" ? "Day " : "Wk ";
+        wSel.innerHTML = weeks.map(w => {
+          const isByeWk = activeTeam?.oppByWeek?.[w] === "ON BYE";
+          return `<option value="${w}">${periodPrefix}${w}${isByeWk ? " (Bye)" : ""}</option>`;
+        }).join("");
+        const targetWeek = (preferredWeek && weeks.includes(preferredWeek)) ? preferredWeek : weeks[0];
+        wSel.value = targetWeek;
+        wSel.onchange = () => renderWeek(Number(wSel.value));
+        renderWeek(targetWeek);
+      } else {
+        clearDisplay(`No live data found for League #${activeTeam.leagueId} (Team #${activeTeam.teamId}). Make sure the ESPN league is set to Public.`);
+      }
+    }
+
     async function loadActiveTeamData(silent = false) {
       if (!activeTeam) return;
       if (!silent) {
@@ -595,20 +686,31 @@
         clearDisplay(`Fetching ${activeTeam.name}...`);
       }
 
+      const prevSelectedWeek = Number(document.getElementById("weekSelect").value) || null;
+
+      let metaPromise = Promise.resolve(null);
       if (activeTeam.leagueId) {
-        lookupRealEspnNames(activeTeam.sport, activeTeam.leagueId, activeTeam.teamId).then(names => {
+        metaPromise = lookupRealEspnNames(activeTeam.sport, activeTeam.leagueId, activeTeam.teamId).then(names => {
           if (!names) return;
           let changed = false;
           if (names.myName && activeTeam.name.startsWith("Team #")) {
             activeTeam.name = names.myName;
             changed = true;
           }
-          if (names.oppName && activeTeam.oppName !== names.oppName) {
+          if (names.oppName !== undefined && activeTeam.oppName !== names.oppName) {
             activeTeam.oppName = names.oppName;
             changed = true;
           }
           if (names.oppByWeek && JSON.stringify(activeTeam.oppByWeek || {}) !== JSON.stringify(names.oppByWeek)) {
             activeTeam.oppByWeek = names.oppByWeek;
+            changed = true;
+          }
+          if (names.currentWeek != null && activeTeam.currentWeek !== names.currentWeek) {
+            activeTeam.currentWeek = names.currentWeek;
+            changed = true;
+          }
+          if (activeTeam.isBye !== names.isBye) {
+            activeTeam.isBye = names.isBye;
             changed = true;
           }
           if (names.scoringType && activeTeam.scoringType !== names.scoringType) {
@@ -618,8 +720,7 @@
           if (changed) {
             persistUpdatedTeam(activeTeam);
             renderTeamDropdown();
-            const wSel = document.getElementById("weekSelect");
-            if (wSel.value) renderWeek(Number(wSel.value));
+            populateWeekDropdownAndRender(Number(document.getElementById("weekSelect").value) || prevSelectedWeek);
           }
         });
       }
@@ -638,25 +739,14 @@
         }
       } catch (e) {}
 
-      if (loadedRows.length === 0 && activeTeam.leagueId) {
+      await metaPromise;
+
+      if (loadedRows.length === 0 && activeTeam.leagueId && !activeTeam.isBye) {
         loadedRows = await fetchLiveEspnSnapshot(activeTeam);
       }
 
       allRows = loadedRows;
-      const weeks = [...new Set(allRows.map(r => r.week))].sort((a, b) => b - a);
-      const wSel = document.getElementById("weekSelect");
-      if (weeks.length > 0) {
-        const prevSelectedWeek = Number(wSel.value);
-        wSel.style.display = "inline-block";
-        const periodPrefix = activeTeam.scoringType === "ROTO" ? "Day " : "Wk ";
-        wSel.innerHTML = weeks.map(w => `<option value="${w}">${periodPrefix}${w}</option>`).join("");
-        const targetWeek = weeks.includes(prevSelectedWeek) ? prevSelectedWeek : weeks[0];
-        wSel.value = targetWeek;
-        wSel.onchange = () => renderWeek(Number(wSel.value));
-        renderWeek(targetWeek);
-      } else {
-        clearDisplay(`No live data found for League #${activeTeam.leagueId} (Team #${activeTeam.teamId}). Make sure the ESPN league is set to Public.`);
-      }
+      populateWeekDropdownAndRender(prevSelectedWeek);
     }
 
     async function fetchLiveEspnSnapshot(team) {
@@ -690,6 +780,11 @@
           if (m.matchupPeriodId !== wk) continue;
           const h = m.home || {}, a = m.away || {};
           if (h.teamId !== Number(team.teamId) && a.teamId !== Number(team.teamId)) continue;
+          if (h.teamId == null || a.teamId == null) {
+            team.isBye = true;
+            team.currentWeek = wk;
+            return snap;
+          }
           const me = h.teamId === Number(team.teamId) ? h : a;
           const opp = me === h ? a : h;
 
@@ -726,8 +821,16 @@
 
     function renderWeek(weekNum) {
       const rows = allRows.filter(r => r.week === weekNum);
+      const isByeWeek = activeTeam?.scoringType !== "ROTO"
+        && (activeTeam?.oppByWeek?.[weekNum] === "ON BYE" || (activeTeam?.isBye && Number(activeTeam?.currentWeek) === weekNum));
+
+      if (isByeWeek && rows.length === 0) {
+        renderByeWeek(weekNum);
+        return;
+      }
       if (!rows.length) return;
 
+      setChartVisibility(true);
       const latest = rows[rows.length - 1];
       const prev = rows.length > 1 ? rows[rows.length - 2] : latest;
       const diff = latest.win_pct - prev.win_pct;
@@ -930,19 +1033,23 @@
 
       let oppName = null;
       let oppByWeek = {};
+      let currentWeek = null;
+      let isBye = false;
       let scoringType = null;
       const names = await lookupRealEspnNames(sport, leagueId, teamId);
       if (names) {
         if (!name && names.myName) name = names.myName;
         if (names.oppName) oppName = names.oppName;
         if (names.oppByWeek) oppByWeek = names.oppByWeek;
+        if (names.currentWeek != null) currentWeek = names.currentWeek;
+        isBye = Boolean(names.isBye);
         if (names.scoringType) scoringType = names.scoringType;
       }
       if (!name) name = `Team #${teamId}`;
 
       const newTeam = {
         id: `${sport}_${leagueId}_${teamId}`,
-        name, oppName, oppByWeek, scoringType, sport, leagueId, teamId,
+        name, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
         csvFile: `logs/${sport}_${leagueId}_${teamId}.csv`
       };
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
