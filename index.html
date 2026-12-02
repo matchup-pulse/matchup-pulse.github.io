@@ -176,6 +176,53 @@
     .stat-pill .k { font-size: 0.68rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; }
     .stat-pill .v { font-size: 1.05rem; font-weight: 800; margin-top: 4px; }
 
+    /* Category Breakdown Card (H2H Categories) */
+    .cat-card {
+      display: none; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 16px 14px; margin-bottom: 14px;
+    }
+    .cat-card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 10px; padding: 0 4px;
+    }
+    .cat-card-title { font-size: 0.85rem; font-weight: 700; }
+    .cat-card-sub { font-size: 0.74rem; color: var(--text-muted); }
+    .cat-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    .cat-table th {
+      font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--text-muted); padding: 8px 6px; border-bottom: 1px solid var(--border);
+      text-align: center;
+    }
+    .cat-table th:first-child { text-align: left; padding-left: 8px; }
+    .cat-table th:last-child { text-align: right; padding-right: 8px; }
+    .cat-table td {
+      padding: 9px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      font-variant-numeric: tabular-nums;
+    }
+    .cat-table td.cat-name { font-weight: 700; color: var(--text-main); text-align: left; padding-left: 8px; }
+    .cat-table td.cat-val-me { text-align: center; font-weight: 600; }
+    .cat-table td.cat-val-opp { text-align: right; font-weight: 600; padding-right: 8px; }
+    .cat-table td.adv-cell {
+      width: 34px; text-align: center;
+      border-left: 1px solid rgba(255, 255, 255, 0.06);
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .cat-table td.adv-cell + td.adv-cell { border-left: none; }
+    .adv-check {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border-radius: 5px;
+      background: var(--green); color: #052e16; font-size: 0.75rem; font-weight: 900;
+      box-shadow: 0 0 8px var(--green-glow);
+    }
+    .adv-tie { font-size: 0.72rem; color: var(--text-muted); font-weight: 700; }
+    .cat-table tr.overall-row td {
+      border-top: 1px solid rgba(255, 255, 255, 0.16);
+      border-bottom: none;
+      background: rgba(255, 255, 255, 0.03);
+      font-weight: 800; padding-top: 11px; padding-bottom: 11px;
+    }
+    .cat-table tr.overall-row td.cat-name { text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.04em; color: var(--accent); }
+
     .footer { text-align: center; font-size: 0.74rem; color: var(--text-muted); line-height: 1.4; }
     .footer-hint { font-size: 0.68rem; opacity: 0.7; margin-top: 4px; }
 
@@ -301,6 +348,25 @@
       <div class="stat-pill"><div class="k" id="marginLabel">Proj Margin</div><div class="v" id="projMargin">--</div></div>
     </div>
 
+    <!-- H2H Category Breakdown Table -->
+    <div class="cat-card" id="catBreakdownCard">
+      <div class="cat-card-header">
+        <span class="cat-card-title">Category Breakdown</span>
+        <span class="cat-card-sub" id="catRecordSub">--</span>
+      </div>
+      <table class="cat-table">
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th id="catMyHeader">My Team</th>
+            <th colspan="2">Advantage</th>
+            <th id="catOppHeader">Opponent</th>
+          </tr>
+        </thead>
+        <tbody id="catTableBody"></tbody>
+      </table>
+    </div>
+
     <div class="footer">
       <div id="lastUpdated">Syncing live feed...</div>
       <div class="footer-hint">Pull down to refresh • Tap ↻ 60s for live auto-updates</div>
@@ -381,6 +447,29 @@
       flb: "⚾ Fantasy Baseball"
     };
 
+    // Common ESPN Stat IDs across FBA, FHL, FLB, FFL
+    const ESPN_STAT_LABELS = {
+      fba: {
+        0: "PTS", 1: "BLK", 2: "STL", 3: "AST", 6: "REB", 11: "TO", 13: "FGM", 14: "FGA",
+        15: "FTM", 16: "FTA", 17: "3PM", 18: "3PA", 19: "FG%", 20: "FT%", 21: "3P%",
+        27: "OREB", 28: "DREB", 37: "DD", 38: "TD", 40: "MIN", 42: "GP"
+      },
+      fhl: {
+        1: "W", 2: "L", 3: "GA", 4: "SV", 5: "SA", 6: "SO", 7: "TOI", 10: "GAA", 11: "SV%",
+        13: "G", 14: "A", 15: "+/-", 16: "PTS", 17: "PIM", 18: "PPG", 19: "PPA", 20: "SHG",
+        21: "SHA", 22: "GWG", 23: "FOW", 24: "FOL", 27: "ATOI", 29: "SOG", 31: "HIT", 32: "BLK", 38: "PPP"
+      },
+      flb: {
+        0: "AB", 1: "H", 2: "AVG", 3: "2B", 4: "3B", 5: "HR", 6: "XBH", 7: "1B", 8: "TB", 9: "SLG",
+        10: "BB", 12: "K", 16: "PA", 17: "OBP", 18: "OPS", 19: "RC", 20: "R", 21: "RBI", 23: "SB", 24: "CS",
+        34: "IP", 37: "H", 39: "ER", 41: "WHIP", 45: "ER", 47: "ERA", 48: "K", 53: "W", 54: "L", 57: "SV", 60: "HD", 63: "QS", 83: "SVHD"
+      },
+      ffl: {
+        0: "PA", 1: "PC", 3: "PY", 4: "PTD", 20: "INT", 23: "RA", 24: "RY", 25: "RTD",
+        42: "REY", 43: "RETD", 53: "REC", 72: "FUML", 74: "2PT", 80: "FG", 99: "DEF"
+      }
+    };
+
     function getCurrentSeason(sport) {
       const now = new Date();
       const y = now.getUTCFullYear();
@@ -393,6 +482,7 @@
     let teams = [];
     let activeTeam = null;
     let allRows = [];
+    let leagueScheduleCache = null; // Stores raw ESPN league payload for category breakdowns
     let chartInstance = null;
     let autoRefreshTimer = null;
     let autoRefreshEnabled = localStorage.getItem("mp_auto_refresh") === "1";
@@ -459,6 +549,7 @@
         const res = await fetch(url);
         if (!res.ok) return null;
         const data = await res.json();
+        leagueScheduleCache = { sport, leagueId, data };
 
         const scoringType = data.settings?.scoringSettings?.scoringType || "H2H_POINTS";
         const teamMap = {};
@@ -530,6 +621,7 @@
 
     function clearDisplay(msg) {
       setChartVisibility(true);
+      document.getElementById("catBreakdownCard").style.display = "none";
       document.getElementById("heroProb").textContent = "--%";
       document.getElementById("heroProb").style.color = "#f8fafc";
       const badge = document.getElementById("deltaBadge");
@@ -554,6 +646,7 @@
     function renderByeWeek(weekNum) {
       if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
       setChartVisibility(false);
+      document.getElementById("catBreakdownCard").style.display = "none";
 
       const heroEl = document.getElementById("heroProb");
       heroEl.textContent = "ON BYE";
@@ -581,6 +674,121 @@
 
       document.getElementById("stepCount").textContent = `Wk ${weekNum} • Bye`;
       document.getElementById("lastUpdated").textContent = `${activeTeam.name} is on bye for Week ${weekNum}`;
+    }
+
+    function formatStatVal(val) {
+      if (val == null || isNaN(val)) return "0";
+      const num = Number(val);
+      if (Number.isInteger(num)) return String(num);
+      if (Math.abs(num) < 1 && num !== 0) return num.toFixed(3).replace(/^0+/, "");
+      return num.toFixed(1);
+    }
+
+    function renderCategoryBreakdown(weekNum, weekOpp) {
+      const card = document.getElementById("catBreakdownCard");
+      const isCat = activeTeam?.scoringType?.includes("CATEGORY");
+      if (!isCat || !leagueScheduleCache || leagueScheduleCache.leagueId !== String(activeTeam.leagueId)) {
+        card.style.display = "none";
+        return;
+      }
+
+      const data = leagueScheduleCache.data;
+      const sport = activeTeam.sport;
+      const teamId = Number(activeTeam.teamId);
+      const scoringItems = data.settings?.scoringSettings?.scoringItems || [];
+
+      const matchup = (data.schedule || []).find(m =>
+        m.matchupPeriodId === weekNum &&
+        (m.home?.teamId === teamId || m.away?.teamId === teamId)
+      );
+
+      if (!matchup) {
+        card.style.display = "none";
+        return;
+      }
+
+      const me = matchup.home?.teamId === teamId ? matchup.home : matchup.away;
+      const opp = me === matchup.home ? matchup.away : matchup.home;
+      const myStats = me?.cumulativeScore?.scoreByStat || {};
+      const oppStats = opp?.cumulativeScore?.scoreByStat || {};
+
+      // Use league scoringItems order if available, otherwise fall back to keys in scoreByStat
+      const statEntries = scoringItems.length > 0
+        ? scoringItems.map(item => ({
+            statId: item.statId,
+            isReverse: Boolean(item.isReverseItem)
+          }))
+        : Object.keys(myStats).map(k => ({
+            statId: Number(k),
+            isReverse: false
+          }));
+
+      if (!statEntries.length) {
+        card.style.display = "none";
+        return;
+      }
+
+      document.getElementById("catMyHeader").textContent = activeTeam.name;
+      document.getElementById("catOppHeader").textContent = weekOpp || "Opponent";
+
+      let myWins = 0, oppWins = 0, ties = 0;
+      const rowsHtml = statEntries.map((entry, idx) => {
+        const sid = entry.statId;
+        const label = ESPN_STAT_LABELS[sport]?.[sid] || `Stat #${sid}`;
+        const myObj = myStats[sid] || {};
+        const oppObj = oppStats[sid] || {};
+        const myVal = Number(myObj.score ?? 0);
+        const oppVal = Number(oppObj.score ?? 0);
+
+        let result = myObj.result || null;
+        if (!result) {
+          if (myVal === oppVal) result = "TIE";
+          else if (entry.isReverse) result = myVal < oppVal ? "WIN" : "LOSS";
+          else result = myVal > oppVal ? "WIN" : "LOSS";
+        }
+
+        if (result === "WIN") myWins++;
+        else if (result === "LOSS") oppWins++;
+        else ties++;
+
+        const leftAdv = result === "WIN"
+          ? `<span class="adv-check">✓</span>`
+          : (result === "TIE" ? `<span class="adv-tie">—</span>` : "");
+        const rightAdv = result === "LOSS"
+          ? `<span class="adv-check">✓</span>`
+          : (result === "TIE" ? `<span class="adv-tie">—</span>` : "");
+
+        return `
+          <tr>
+            <td class="cat-name">${idx + 1} - ${label}</td>
+            <td class="cat-val-me">${formatStatVal(myVal)}</td>
+            <td class="adv-cell">${leftAdv}</td>
+            <td class="adv-cell">${rightAdv}</td>
+            <td class="cat-val-opp">${formatStatVal(oppVal)}</td>
+          </tr>
+        `;
+      }).join("");
+
+      const overallLeftAdv = myWins > oppWins
+        ? `<span class="adv-check">✓</span>`
+        : (myWins === oppWins ? `<span class="adv-tie">—</span>` : "");
+      const overallRightAdv = oppWins > myWins
+        ? `<span class="adv-check">✓</span>`
+        : (myWins === oppWins ? `<span class="adv-tie">—</span>` : "");
+
+      const overallRowHtml = `
+        <tr class="overall-row">
+          <td class="cat-name">Overall</td>
+          <td class="cat-val-me">${myWins}</td>
+          <td class="adv-cell">${overallLeftAdv}</td>
+          <td class="adv-cell">${overallRightAdv}</td>
+          <td class="cat-val-opp">${oppWins}</td>
+        </tr>
+      `;
+
+      document.getElementById("catRecordSub").textContent = `${myWins}-${oppWins}-${ties}`;
+      document.getElementById("catTableBody").innerHTML = rowsHtml + overallRowHtml;
+      card.style.display = "block";
     }
 
     function loadTeamsFromStorage() {
@@ -757,6 +965,7 @@
         const res = await fetch(url);
         if (!res.ok) return snap;
         const data = await res.json();
+        leagueScheduleCache = { sport: team.sport, leagueId: String(team.leagueId), data };
         const wk = data.scoringPeriodId || 1;
         const scoringSettings = data.settings?.scoringSettings || {};
         const scoringType = scoringSettings.scoringType || "H2H_POINTS";
@@ -893,6 +1102,8 @@
 
       document.getElementById("stepCount").textContent = `t = 1 to ${rows.length}`;
       document.getElementById("lastUpdated").textContent = `Updated ${latest.timestamp}`;
+
+      renderCategoryBreakdown(weekNum, weekOpp);
 
       if (chartInstance) chartInstance.destroy();
       const ctx = document.getElementById("winChart").getContext("2d");
