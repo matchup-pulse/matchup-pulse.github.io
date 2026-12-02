@@ -6,6 +6,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Matchup Pulse" />
+  <meta name="theme-color" content="#090d16" />
+  <link rel="manifest" href="./manifest.json" />
   <title>Matchup Pulse • Multi-Sport Win% Tracker</title>
 
   <!-- Open Graph & Social Link Preview Tags -->
@@ -479,6 +481,12 @@
   </div>
 
   <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
     const REPO_RAW = "https://raw.githubusercontent.com/matchup-pulse/matchup-pulse.github.io/refs/heads/main";
     const REGISTER_WORKER_URL = "https://matchup-pulse-register.whi1201.workers.dev";
     const SPORT_LABELS = {
@@ -519,6 +527,23 @@
       return y;
     }
 
+    /* Convert UTC CSV timestamp (e.g. "2026-12-02 18:10 UTC") into viewer's local time */
+    function formatLocalTimestamp(rawTs) {
+      if (!rawTs || rawTs === "Live Now") return rawTs || "";
+      const utcMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:\s*UTC)?$/i);
+      if (!utcMatch) return rawTs;
+      const iso = `${utcMatch[1]}T${utcMatch[2]}:00Z`;
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return rawTs;
+
+      const now = new Date();
+      const isToday = d.toDateString() === now.toDateString();
+      const timePart = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      if (isToday) return `Today ${timePart}`;
+      const dayPart = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+      return `${dayPart} • ${timePart}`;
+    }
+
     let teams = [];
     let activeTeam = null;
     let allRows = [];
@@ -532,6 +557,8 @@
       document.documentElement.setAttribute("data-theme", theme);
       const btn = document.getElementById("themeToggleBtn");
       if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#f1f5f9" : "#090d16");
       const wSel = document.getElementById("weekSelect");
       if (wSel && wSel.value && allRows.length > 0) {
         renderWeek(Number(wSel.value));
@@ -948,6 +975,39 @@
       }
     }
 
+    async function fetchCsvRowsForTeam(team) {
+      const season = getCurrentSeason(team.sport);
+      const candidates = [
+        team.csvFile,
+        `logs/${season}_${team.sport}_${team.leagueId}_${team.teamId}.csv`,
+        `logs/${team.sport}_${team.leagueId}_${team.teamId}.csv`
+      ].filter(Boolean);
+
+      for (const path of [...new Set(candidates)]) {
+        try {
+          const res = await fetch(`${REPO_RAW}/${path}?t=${Date.now()}`);
+          if (res.ok) {
+            const text = await res.text();
+            const lines = text.trim().split("\n").slice(1);
+            const parsed = lines.map(line => {
+              const [timestamp, week, my_live, opp_live, my_proj, opp_proj, win_pct] = line.split(",");
+              return {
+                timestamp,
+                week: Number(week),
+                my_live: Number(my_live),
+                opp_live: Number(opp_live),
+                my_proj: Number(my_proj),
+                opp_proj: Number(opp_proj),
+                win_pct: Number(win_pct)
+              };
+            }).filter(r => !isNaN(r.week));
+            if (parsed.length > 0) return parsed;
+          }
+        } catch (e) {}
+      }
+      return [];
+    }
+
     async function loadActiveTeamData(silent = false) {
       if (!activeTeam) return;
       if (!silent) {
@@ -993,23 +1053,9 @@
         });
       }
 
-      let loadedRows = [];
-      const csvPath = activeTeam.csvFile || `logs/${activeTeam.sport}_${activeTeam.leagueId}_${activeTeam.teamId}.csv`;
-      try {
-        const res = await fetch(`${REPO_RAW}/${csvPath}?t=${Date.now()}`);
-        if (res.ok) {
-          const text = await res.text();
-          const lines = text.trim().split("\n").slice(1);
-          loadedRows = lines.map(line => {
-            const [timestamp, week, my_live, opp_live, my_proj, opp_proj, win_pct] = line.split(",");
-            return { timestamp, week: Number(week), my_live: Number(my_live), opp_live: Number(opp_live), my_proj: Number(my_proj), opp_proj: Number(opp_proj), win_pct: Number(win_pct) };
-          }).filter(r => !isNaN(r.week));
-        }
-      } catch (e) {}
-
+      const loadedRows = await fetchCsvRowsForTeam(activeTeam);
       await metaPromise;
 
-      // Always fetch real-time ESPN snapshot to append live score even between 10-min CSV ticks
       if (activeTeam.leagueId && !activeTeam.isBye) {
         const liveSnap = await fetchLiveEspnSnapshot(activeTeam);
         if (liveSnap.length > 0) {
@@ -1171,7 +1217,7 @@
       document.getElementById("lowProb").textContent = Math.min(...probs).toFixed(1) + "%";
 
       document.getElementById("stepCount").textContent = `t = 1 to ${rows.length}`;
-      document.getElementById("lastUpdated").textContent = `Updated ${latest.timestamp}`;
+      document.getElementById("lastUpdated").textContent = `Updated ${formatLocalTimestamp(latest.timestamp)}`;
 
       renderCategoryBreakdown(weekNum, weekOpp);
 
@@ -1209,7 +1255,7 @@
               backgroundColor: ttBg, titleColor: ttTitle, bodyColor: ttBody,
               borderColor: "rgba(148,163,184,0.2)", borderWidth: 1, padding: 10, displayColors: false,
               callbacks: {
-                title: items => `t = ${items[0].label} • ${rows[items[0].dataIndex].timestamp}`,
+                title: items => `t = ${items[0].label} • ${formatLocalTimestamp(rows[items[0].dataIndex].timestamp)}`,
                 label: item => {
                   const r = rows[item.dataIndex];
                   const scoreLine = isCat
@@ -1338,10 +1384,11 @@
       }
       if (!name) name = `Team #${teamId}`;
 
+      const season = getCurrentSeason(sport);
       const newTeam = {
         id: `${sport}_${leagueId}_${teamId}`,
         name, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
-        csvFile: `logs/${sport}_${leagueId}_${teamId}.csv`
+        csvFile: `logs/${season}_${sport}_${leagueId}_${teamId}.csv`
       };
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
       saved.push(newTeam);
