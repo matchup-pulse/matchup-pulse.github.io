@@ -2,13 +2,20 @@ import csv
 import json
 import math
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 TEAMS_CONFIG_PATH = "teams.json"
 LOGS_DIR = "logs"
 CSV_HEADER = ["timestamp", "week", "my_live", "opp_live", "my_proj", "opp_proj", "win_pct"]
+
+SCOREBOARD_URLS = {
+    "ffl": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
+    "fba": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+    "fhl": "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard",
+    "flb": "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard",
+}
 
 
 def get_current_season(sport: str, now: datetime) -> int:
@@ -21,16 +28,11 @@ def get_current_season(sport: str, now: datetime) -> int:
     return year
 
 
-def fetch_league_json(sport: str, season: int, league_id: str) -> dict | None:
-    url = (
-        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{sport}"
-        f"/seasons/{season}/segments/0/leagues/{league_id}"
-        "?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings&view=mTeam"
-    )
+def fetch_json(url: str) -> dict | None:
     req = Request(
         url,
         headers={
-            "User-Agent": "MatchupPulseTracker/1.0",
+            "User-Agent": "MatchupPulseTracker/1.1",
             "Accept": "application/json",
         },
     )
@@ -40,13 +42,65 @@ def fetch_league_json(sport: str, season: int, league_id: str) -> dict | None:
                 return None
             return json.loads(resp.read().decode("utf-8"))
     except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as err:
-        print(f"[WARN] Failed fetching {sport} league {league_id} (season {season}): {err}")
+        print(f"[WARN] Failed fetching {url}: {err}")
         return None
+
+
+def get_sport_live_status(sport: str, now_utc: datetime) -> tuple[bool, int]:
+    """
+    Checks ESPN's public scoreboard for `sport` and returns:
+      (should_poll_now, detected_season_year)
+    Polls whenever at least one game in that specific sport is currently live ('in')
+    OR within 45 minutes of start/finish so pre-game projections and final stat
+    corrections are captured without burning Actions runs during dead hours.
+    """
+    fallback_season = get_current_season(sport, now_utc)
+    sb_url = SCOREBOARD_URLS.get(sport)
+    if not sb_url:
+        return True, fallback_season
+
+    sb = fetch_json(sb_url)
+    if not sb:
+        # Fail-open so a temporary scoreboard hiccup doesn't block tracking
+        return True, fallback_season
+
+    season = fallback_season
+    leagues = sb.get("leagues") or []
+    if leagues and leagues[0].get("season", {}).get("year"):
+        season = int(leagues[0]["season"]["year"])
+
+    events = sb.get("events") or []
+    for ev in events:
+        status_type = (ev.get("status") or {}).get("type") or {}
+        state = status_type.get("state", "")
+        if state == "in":
+            return True, season
+
+        # Check start time window (-20 min pre-kickoff to +4.5 hours post-start)
+        date_str = ev.get("date", "")
+        if date_str:
+            try:
+                start_dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+                delta_mins = (now_utc - start_dt).total_seconds() / 60.0
+                if -20.0 <= delta_mins <= 270.0:
+                    return True, season
+            except ValueError:
+                pass
+
+    return False, season
+
+
+def fetch_league_json(sport: str, season: int, league_id: str) -> dict | None:
+    url = (
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{sport}"
+        f"/seasons/{season}/segments/0/leagues/{league_id}"
+        "?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings&view=mTeam"
+    )
+    return fetch_json(url)
 
 
 def estimate_h2h_points_win_prob(my_proj: float, opp_proj: float, my_live: float, opp_live: float) -> float:
     margin = my_proj - opp_proj
-    # Scale logistic spread dynamically based on total projected points
     scale = max(12.0, (abs(my_proj) + abs(opp_proj)) * 0.08)
     prob = 100.0 / (1.0 + math.exp(-margin / scale))
     return round(min(99.9, max(0.1, prob)), 1)
@@ -94,7 +148,7 @@ def extract_metrics(data: dict, team_id: int) -> tuple[int, float, float, float,
         win_pct = estimate_roto_win_prob(my_pts, leader_pts, max_possible)
         return int(current_scoring_period), my_pts, leader_pts, round(max_possible, 1), leader_pts, win_pct
 
-    # 2. Head-to-Head Matchups (H2H Points, H2H Categories, H2H Most Categories)
+    # 2. Head-to-Head Matchups
     schedule = data.get("schedule", [])
     target_matchup = None
     for m in schedule:
@@ -105,11 +159,9 @@ def extract_metrics(data: dict, team_id: int) -> tuple[int, float, float, float,
         a = m.get("away") or {}
         if h.get("teamId") == team_id or a.get("teamId") == team_id:
             target_matchup = m
-            # Prefer exact match on current_matchup_period
             if mp_id == current_matchup_period:
                 break
 
-    # Team is on a bye week or schedule has not started
     if not target_matchup:
         return None
 
@@ -155,7 +207,7 @@ def extract_metrics(data: dict, team_id: int) -> tuple[int, float, float, float,
     return period_num, my_live, opp_live, my_proj, opp_proj, win_pct
 
 
-def should_append_row(csv_path: str, new_row: list) -> bool:
+def should_append_row(csv_path: str, new_row: list, sport_is_live: bool) -> bool:
     if not os.path.exists(csv_path):
         return True
     try:
@@ -164,11 +216,12 @@ def should_append_row(csv_path: str, new_row: list) -> bool:
         if len(rows) <= 1:
             return True
         last = rows[-1]
-        # Compare [week, my_live, opp_live, my_proj, opp_proj, win_pct]
         if len(last) >= 7:
             last_vals = [float(x) for x in last[1:7]]
             curr_vals = [float(x) for x in new_row[1:7]]
-            if last_vals == curr_vals:
+            # Always record a tick while games in this sport are live for true time-series spacing;
+            # skip duplicate rows only once games are no longer live.
+            if last_vals == curr_vals and not sport_is_live:
                 return False
     except (OSError, ValueError):
         return True
@@ -200,6 +253,9 @@ def main() -> None:
 
     now_utc = datetime.now(timezone.utc)
     timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
+    sport_status_cache: dict[str, tuple[bool, int]] = {}
     league_cache: dict[tuple[str, int, str], dict | None] = {}
 
     for entry in teams:
@@ -209,7 +265,16 @@ def main() -> None:
         if not league_id or not team_id:
             continue
 
-        season = int(entry.get("season") or get_current_season(sport, now_utc))
+        if sport not in sport_status_cache:
+            sport_status_cache[sport] = get_sport_live_status(sport, now_utc)
+        sport_is_live, detected_season = sport_status_cache[sport]
+
+        # Skip API calls during dead hours for this specific sport (unless manually dispatched)
+        if not sport_is_live and not is_manual:
+            print(f"[IDLE] {sport.upper()}: no live/recent games on ESPN scoreboard. Skipping {league_id}_{team_id}.")
+            continue
+
+        season = int(entry.get("season") or detected_season)
         cache_key = (sport, season, league_id)
         if cache_key not in league_cache:
             league_cache[cache_key] = fetch_league_json(sport, season, league_id)
@@ -224,14 +289,19 @@ def main() -> None:
             continue
 
         week, my_live, opp_live, my_proj, opp_proj, win_pct = metrics
-        csv_file = entry.get("csvFile") or os.path.join(LOGS_DIR, f"{sport}_{league_id}_{team_id}.csv")
+
+        # Preserve explicit legacy csvFile if configured, otherwise archive cleanly by season
+        legacy_path = os.path.join(LOGS_DIR, f"{sport}_{league_id}_{team_id}.csv")
+        default_season_path = os.path.join(LOGS_DIR, f"{season}_{sport}_{league_id}_{team_id}.csv")
+        csv_file = entry.get("csvFile") or (legacy_path if os.path.exists(legacy_path) else default_season_path)
+
         row = [timestamp_str, week, my_live, opp_live, my_proj, opp_proj, win_pct]
 
-        if should_append_row(csv_file, row):
+        if should_append_row(csv_file, row, sport_is_live):
             append_csv_row(csv_file, row)
             print(f"[LOGGED] {csv_file} -> Wk {week}: {my_live} vs {opp_live} ({win_pct}%)")
         else:
-            print(f"[UNCHANGED] {csv_file} -> Wk {week}: no score/win% delta.")
+            print(f"[UNCHANGED] {csv_file} -> Wk {week}: post-game score already recorded.")
 
 
 if __name__ == "__main__":
