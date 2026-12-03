@@ -527,6 +527,10 @@
       return y;
     }
 
+    function getActiveMatchupPeriod(data) {
+      return data?.status?.currentMatchupPeriod || data?.scoringPeriodId || 1;
+    }
+
     /* Convert UTC CSV timestamp (e.g. "2026-12-02 18:10 UTC") into viewer's local time */
     function formatLocalTimestamp(rawTs) {
       if (!rawTs || rawTs === "Live Now") return rawTs || "";
@@ -560,7 +564,7 @@
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#f1f5f9" : "#090d16");
       const wSel = document.getElementById("weekSelect");
-      if (wSel && wSel.value && allRows.length > 0) {
+      if (wSel && wSel.value && (allRows.length > 0 || activeTeam?.isBye)) {
         renderWeek(Number(wSel.value));
       }
     }
@@ -646,7 +650,8 @@
         let oppName = null;
         const oppByWeek = {};
         const byeWeeks = [];
-        const wk = data.scoringPeriodId;
+        // Use currentMatchupPeriod (not scoringPeriodId, which is daily in NBA/NHL/MLB)
+        const wk = getActiveMatchupPeriod(data);
 
         if (scoringType === "ROTO" || scoringType === "SEASON_POINTS" || scoringType === "POINTS") {
           let bestId = null, bestPts = -1;
@@ -1081,7 +1086,8 @@
         if (!res.ok) return snap;
         const data = await res.json();
         leagueScheduleCache = { sport: team.sport, leagueId: String(team.leagueId), data };
-        const wk = data.scoringPeriodId || 1;
+        // Always use currentMatchupPeriod for H2H schedules
+        const wk = getActiveMatchupPeriod(data);
         const scoringSettings = data.settings?.scoringSettings || {};
         const scoringType = scoringSettings.scoringType || "H2H_POINTS";
         const numCats = scoringSettings.scoringItems?.length || 9;
@@ -1096,7 +1102,7 @@
           const leaderPts = Number((others.length ? Math.max(...others) : myPts).toFixed(1));
           const maxPossible = scoringType === "ROTO" ? (teamsList.length || 10) * numCats : Math.max(myPts, leaderPts, 1);
           const pct = Math.min(99.9, Math.max(0.1, Number(((myPts / Math.max(1, maxPossible)) * 100).toFixed(1))));
-          snap.push({ timestamp: "Live Now", week: wk, my_live: myPts, opp_live: leaderPts, my_proj: maxPossible, opp_proj: leaderPts, win_pct: pct });
+          snap.push({ timestamp: "Live Now", week: data.scoringPeriodId || wk, my_live: myPts, opp_live: leaderPts, my_proj: maxPossible, opp_proj: leaderPts, win_pct: pct });
           return snap;
         }
 
@@ -1149,7 +1155,8 @@
       const isByeWeek = !isSeasonStandings
         && (activeTeam?.oppByWeek?.[weekNum] === "ON BYE" || (activeTeam?.isBye && Number(activeTeam?.currentWeek) === weekNum));
 
-      if (isByeWeek && rows.length === 0) {
+      // Always render the Bye screen if this matchup week is a bye week (even if an older CSV row existed)
+      if (isByeWeek) {
         renderByeWeek(weekNum);
         return;
       }
@@ -1213,6 +1220,8 @@
       document.getElementById("probBar").style.width = `${Math.min(100, Math.max(0, latest.win_pct))}%`;
 
       const probs = rows.map(r => r.win_pct);
+      document.getElementById("peakLabel").textContent = "Peak Win%";
+      document.getElementById("lowLabel").textContent = "Low Win%";
       document.getElementById("peakProb").textContent = Math.max(...probs).toFixed(1) + "%";
       document.getElementById("lowProb").textContent = Math.min(...probs).toFixed(1) + "%";
 
