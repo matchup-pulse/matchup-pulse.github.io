@@ -16,5 +16,11 @@
     "leagueId": "1193989894",
     "teamId": 1,
     "name": "Josiah's Scary Team"
+  },
+  {
+    "sport": "fhl",
+    "leagueId": "883821386",
+    "teamId": 1,
+    "name": "Team #1"
   }
 ]
