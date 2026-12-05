@@ -2,34 +2,43 @@ name: Track ESPN Win Probability
 
 on:
   workflow_dispatch:
-  schedule:
-    # Check every 10 mins 24/7; tracker.py exits immediately unless a real game is live
-    - cron: '*/10 * * * *'
+  push:
+    paths:
+      - 'teams.json'
 
 permissions:
   contents: write
 
+concurrency:
+  group: espn-win-prob-tracker
+  cancel-in-progress: false
+
 jobs:
   track:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install requests
-      - name: Run tracker
-        env:
-          SWID: ${{ secrets.SWID }}
-          ESPN_S2: ${{ secrets.ESPN_S2 }}
+
+      - name: Run tracker.py
         run: python tracker.py
-      - name: Save updated logs
+
+      - name: Commit and push updated logs
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add logs/ || true
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add logs/
           if ! git diff --staged --quiet; then
-            git commit -m "Update win probability logs"
-            git pull --rebase
+            git commit -m "chore: update fantasy win probability logs"
             git push
+          else
+            echo "No log changes to commit."
           fi
