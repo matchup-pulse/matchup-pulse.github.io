@@ -32,7 +32,7 @@ def fetch_json(url: str) -> dict | None:
     req = Request(
         url,
         headers={
-            "User-Agent": "MatchupPulseTracker/1.1",
+            "User-Agent": "MatchupPulseTracker/1.2",
             "Accept": "application/json",
         },
     )
@@ -48,20 +48,26 @@ def fetch_json(url: str) -> dict | None:
 
 def get_sport_live_status(sport: str, now_utc: datetime) -> tuple[bool, int]:
     """
-    Checks ESPN's public scoreboard for `sport` and returns:
+    Checks ESPN's scoreboard for `sport` across today and yesterday (in US Eastern
+    game-day dates) and returns:
       (should_poll_now, detected_season_year)
-    Polls whenever at least one game in that specific sport is currently live ('in')
-    OR within 45 minutes of start/finish so pre-game projections and final stat
-    corrections are captured without burning Actions runs during dead hours.
+    Returns True ONLY when at least one game in that sport is currently live ('in')
+    or within 20 minutes of tipoff/kickoff, or finished within the last 15 minutes
+    (to capture final stat updates).
     """
     fallback_season = get_current_season(sport, now_utc)
-    sb_url = SCOREBOARD_URLS.get(sport)
-    if not sb_url:
+    base_url = SCOREBOARD_URLS.get(sport)
+    if not base_url:
         return True, fallback_season
+
+    # US Eastern (UTC-5) defines NBA/NFL/NHL/MLB slate dates
+    now_et = now_utc - timedelta(hours=5)
+    yesterday_et = (now_et - timedelta(days=1)).strftime("%Y%m%d")
+    today_et = now_et.strftime("%Y%m%d")
+    sb_url = f"{base_url}?dates={yesterday_et}-{today_et}"
 
     sb = fetch_json(sb_url)
     if not sb:
-        # Fail-open so a temporary scoreboard hiccup doesn't block tracking
         return True, fallback_season
 
     season = fallback_season
@@ -71,18 +77,21 @@ def get_sport_live_status(sport: str, now_utc: datetime) -> tuple[bool, int]:
 
     events = sb.get("events") or []
     for ev in events:
-        status_type = (ev.get("status") or {}).get("type") or {}
+        status_obj = ev.get("status") or {}
+        status_type = status_obj.get("type") or {}
         state = status_type.get("state", "")
+
+        # 1. Game is actively in progress right now
         if state == "in":
             return True, season
 
-        # Check start time window (-20 min pre-kickoff to +4.5 hours post-start)
+        # 2. Pre-game window: within 20 minutes before scheduled start
         date_str = ev.get("date", "")
-        if date_str:
+        if state == "pre" and date_str:
             try:
                 start_dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-                delta_mins = (now_utc - start_dt).total_seconds() / 60.0
-                if -20.0 <= delta_mins <= 270.0:
+                mins_until_start = (start_dt - now_utc).total_seconds() / 60.0
+                if -15.0 <= mins_until_start <= 20.0:
                     return True, season
             except ValueError:
                 pass
@@ -207,7 +216,8 @@ def extract_metrics(data: dict, team_id: int) -> tuple[int, float, float, float,
     return period_num, my_live, opp_live, my_proj, opp_proj, win_pct
 
 
-def should_append_row(csv_path: str, new_row: list, sport_is_live: bool) -> bool:
+def should_append_row(csv_path: str, new_row: list) -> bool:
+    """Only append a new CSV row when week, live score, projection, or win% actually changed."""
     if not os.path.exists(csv_path):
         return True
     try:
@@ -219,9 +229,7 @@ def should_append_row(csv_path: str, new_row: list, sport_is_live: bool) -> bool
         if len(last) >= 7:
             last_vals = [float(x) for x in last[1:7]]
             curr_vals = [float(x) for x in new_row[1:7]]
-            # Always record a tick while games in this sport are live for true time-series spacing;
-            # skip duplicate rows only once games are no longer live.
-            if last_vals == curr_vals and not sport_is_live:
+            if last_vals == curr_vals:
                 return False
     except (OSError, ValueError):
         return True
@@ -269,9 +277,8 @@ def main() -> None:
             sport_status_cache[sport] = get_sport_live_status(sport, now_utc)
         sport_is_live, detected_season = sport_status_cache[sport]
 
-        # Skip API calls during dead hours for this specific sport (unless manually dispatched)
         if not sport_is_live and not is_manual:
-            print(f"[IDLE] {sport.upper()}: no live/recent games on ESPN scoreboard. Skipping {league_id}_{team_id}.")
+            print(f"[IDLE] {sport.upper()}: no live games on ESPN scoreboard. Skipping {league_id}_{team_id}.")
             continue
 
         season = int(entry.get("season") or detected_season)
@@ -290,18 +297,17 @@ def main() -> None:
 
         week, my_live, opp_live, my_proj, opp_proj, win_pct = metrics
 
-        # Preserve explicit legacy csvFile if configured, otherwise archive cleanly by season
         legacy_path = os.path.join(LOGS_DIR, f"{sport}_{league_id}_{team_id}.csv")
         default_season_path = os.path.join(LOGS_DIR, f"{season}_{sport}_{league_id}_{team_id}.csv")
         csv_file = entry.get("csvFile") or (legacy_path if os.path.exists(legacy_path) else default_season_path)
 
         row = [timestamp_str, week, my_live, opp_live, my_proj, opp_proj, win_pct]
 
-        if should_append_row(csv_file, row, sport_is_live):
+        if should_append_row(csv_file, row):
             append_csv_row(csv_file, row)
             print(f"[LOGGED] {csv_file} -> Wk {week}: {my_live} vs {opp_live} ({win_pct}%)")
         else:
-            print(f"[UNCHANGED] {csv_file} -> Wk {week}: post-game score already recorded.")
+            print(f"[UNCHANGED] {csv_file} -> Wk {week}: no score/win% delta.")
 
 
 if __name__ == "__main__":
