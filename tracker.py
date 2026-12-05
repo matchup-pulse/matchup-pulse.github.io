@@ -32,7 +32,7 @@ def fetch_json(url: str) -> dict | None:
     req = Request(
         url,
         headers={
-            "User-Agent": "MatchupPulseTracker/1.2",
+            "User-Agent": "MatchupPulseTracker/1.3",
             "Accept": "application/json",
         },
     )
@@ -52,15 +52,13 @@ def get_sport_live_status(sport: str, now_utc: datetime) -> tuple[bool, int]:
     game-day dates) and returns:
       (should_poll_now, detected_season_year)
     Returns True ONLY when at least one game in that sport is currently live ('in')
-    or within 20 minutes of tipoff/kickoff, or finished within the last 15 minutes
-    (to capture final stat updates).
+    or within 20 minutes of scheduled start.
     """
     fallback_season = get_current_season(sport, now_utc)
     base_url = SCOREBOARD_URLS.get(sport)
     if not base_url:
         return True, fallback_season
 
-    # US Eastern (UTC-5) defines NBA/NFL/NHL/MLB slate dates
     now_et = now_utc - timedelta(hours=5)
     yesterday_et = (now_et - timedelta(days=1)).strftime("%Y%m%d")
     today_et = now_et.strftime("%Y%m%d")
@@ -81,11 +79,9 @@ def get_sport_live_status(sport: str, now_utc: datetime) -> tuple[bool, int]:
         status_type = status_obj.get("type") or {}
         state = status_type.get("state", "")
 
-        # 1. Game is actively in progress right now
         if state == "in":
             return True, season
 
-        # 2. Pre-game window: within 20 minutes before scheduled start
         date_str = ev.get("date", "")
         if state == "pre" and date_str:
             try:
@@ -261,7 +257,6 @@ def main() -> None:
 
     now_utc = datetime.now(timezone.utc)
     timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
-    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
     sport_status_cache: dict[str, tuple[bool, int]] = {}
     league_cache: dict[tuple[str, int, str], dict | None] = {}
@@ -277,7 +272,8 @@ def main() -> None:
             sport_status_cache[sport] = get_sport_live_status(sport, now_utc)
         sport_is_live, detected_season = sport_status_cache[sport]
 
-        if not sport_is_live and not is_manual:
+        # Enforce live-game check even on workflow_dispatch (Cloudflare 10-min cron)
+        if not sport_is_live:
             print(f"[IDLE] {sport.upper()}: no live games on ESPN scoreboard. Skipping {league_id}_{team_id}.")
             continue
 
