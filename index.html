@@ -1027,10 +1027,10 @@
         metaPromise = lookupRealEspnNames(activeTeam.sport, activeTeam.leagueId, activeTeam.teamId).then(names => {
           if (!names) return;
           let changed = false;
-          if (names.myName && activeTeam.name.startsWith("Team #")) {
-            activeTeam.name = names.myName;
-            changed = true;
-          }
+          if (names.myName && !activeTeam.customName && activeTeam.name !== names.myName) {
+  activeTeam.name = names.myName;
+  changed = true;
+}
           if (names.oppName !== undefined && activeTeam.oppName !== names.oppName) {
             activeTeam.oppName = names.oppName;
             changed = true;
@@ -1377,6 +1377,10 @@
       const teamId = Number(document.getElementById("inTeam").value);
       if (!leagueId || !teamId) return alert("Please enter both League ID and Team ID (or paste your ESPN URL above).");
 
+      let rawInputName = document.getElementById("inName").value.trim();
+      const hasCustomName = Boolean(rawInputName);
+      let name = rawInputName;
+      
       let oppName = null;
       let oppByWeek = {};
       let currentWeek = null;
@@ -1395,10 +1399,10 @@
 
       const season = getCurrentSeason(sport);
       const newTeam = {
-        id: `${sport}_${leagueId}_${teamId}`,
-        name, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
-        csvFile: `logs/${season}_${sport}_${leagueId}_${teamId}.csv`
-      };
+  id: `${sport}_${leagueId}_${teamId}`,
+  name, customName: hasCustomName, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
+  csvFile: `logs/${season}_${sport}_${leagueId}_${teamId}.csv`
+};
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
       saved.push(newTeam);
       localStorage.setItem("mp_user_teams", JSON.stringify(saved));
