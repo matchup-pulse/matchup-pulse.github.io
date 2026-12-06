@@ -71,26 +71,28 @@ export function getActiveMatchupPeriod(data) {
   return data?.status?.currentMatchupPeriod || data?.scoringPeriodId || 1;
 }
 
-export function parseUtcTimestamp(rawTs) {
-  if (!rawTs) return null;
-  if (rawTs === "Live Now") return new Date();
-  const utcMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:\s*UTC)?$/i);
-  if (!utcMatch) return null;
-  const d = new Date(`${utcMatch[1]}T${utcMatch[2]}:00Z`);
-  return isNaN(d.getTime()) ? null : d;
+export function getActiveMatchupPeriod(data) {
+  if (data?.status?.currentMatchupPeriod != null) {
+    return Number(data.status.currentMatchupPeriod);
+  }
+  const scoringType = data?.settings?.scoringSettings?.scoringType || "";
+  const isSeasonLong = ["ROTO", "SEASON_POINTS", "POINTS"].includes(scoringType);
+  if (isSeasonLong && data?.scoringPeriodId != null) {
+    return Number(data.scoringPeriodId);
+  }
+  return 1;
 }
 
-export function formatLocalTimestamp(rawTs) {
-  if (!rawTs || rawTs === "Live Now") return rawTs || "";
+export function formatAxisTimestamp(rawTs, sameDayOnly = false) {
+  if (!rawTs) return "";
+  if (rawTs === "Live Now") return "Now";
   const d = parseUtcTimestamp(rawTs);
   if (!d) return rawTs;
 
-  const now = new Date();
-  const isToday = d.toDateString() === now.toDateString();
   const timePart = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (isToday) return `Today ${timePart}`;
-  const dayPart = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-  return `${dayPart} • ${timePart}`;
+  if (sameDayOnly) return timePart;
+  const dayPart = d.toLocaleDateString([], { weekday: "short" });
+  return `${dayPart} ${timePart}`;
 }
 
 export function persistUpdatedTeam(updated) {
