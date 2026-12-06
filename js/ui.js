@@ -552,6 +552,22 @@ export function renderWeek(weekNum) {
   const ttBody = cs.getPropertyValue("--tooltip-body").trim();
   const pointFill = state.currentTheme === "light" ? "#0f172a" : "#f8fafc";
 
+// Compute dynamic point radii: 5.5px global extrema, 3.5px local extrema, 1px regular points
+  const pointRadii = probs.map((val, i) => {
+    if (probs.length <= 2) return 4;
+    const isGlobalExtremum = (val === peakPct || val === lowPct);
+    if (isGlobalExtremum) return 5.5;
+
+    if (i > 0 && i < probs.length - 1) {
+      const prevVal = probs[i - 1];
+      const nextVal = probs[i + 1];
+      const isLocalPeak = val > prevVal && val >= nextVal && (val - Math.min(prevVal, nextVal) >= 1.5);
+      const isLocalValley = val < prevVal && val <= nextVal && (Math.max(prevVal, nextVal) - val >= 1.5);
+      if (isLocalPeak || isLocalValley) return 3.5;
+    }
+    return 1;
+  });
+
   if (state.chartInstance) state.chartInstance.destroy();
   const ctx = document.getElementById("winChart").getContext("2d");
   state.chartInstance = new Chart(ctx, {
@@ -560,7 +576,10 @@ export function renderWeek(weekNum) {
       labels: rows.map((_, i) => i + 1),
       datasets: [{
         data: probs, borderWidth: 3, tension: 0.3,
-        pointRadius: rows.length > 35 ? 1.5 : 3.5, pointHoverRadius: 6, pointBackgroundColor: pointFill,
+        pointRadius: pointRadii,
+        pointHoverRadius: 6,
+        pointHitRadius: 10,
+        pointBackgroundColor: pointFill,
         segment: {
           borderColor: c => (c.p0.parsed.y >= 50 && c.p1.parsed.y >= 50) ? "#10b981" :
                             (c.p0.parsed.y < 50 && c.p1.parsed.y < 50) ? "#f43f5e" : "#38bdf8"
@@ -568,6 +587,36 @@ export function renderWeek(weekNum) {
         fill: { target: { value: 50 }, above: "rgba(16, 185, 129, 0.16)", below: "rgba(244, 63, 94, 0.16)" }
       }]
     },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: ttBg, titleColor: ttTitle, bodyColor: ttBody,
+          borderColor: "rgba(148,163,184,0.2)", borderWidth: 1, padding: 10, displayColors: false,
+          callbacks: {
+            title: items => `t = ${items[0].label} • ${formatLocalTimestamp(rows[items[0].dataIndex].timestamp)}`,
+            label: item => {
+              const r = rows[item.dataIndex];
+              const scoreLine = isCat
+                ? `Cats: ${Math.round(r.my_live)} – ${Math.round(r.opp_live)}`
+                : isSeasonStandings
+                ? `Pts: ${r.my_live.toFixed(1)} (Leader: ${r.opp_live.toFixed(1)})`
+                : `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`;
+              return [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
+            }
+          }
+        }
+      },
+      scales: {
+        x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 11 } }, grid: { display: false } },
+        y: { min: 0, max: 100, ticks: { color: tickColor, stepSize: 25, font: { size: 11 }, callback: v => v + "%" }, grid: { color: gridColor } }
+      }
+    },
+    plugins: [fiftyLinePlugin]
+  });
     options: {
       responsive: true, maintainAspectRatio: false,
       animation: false,
