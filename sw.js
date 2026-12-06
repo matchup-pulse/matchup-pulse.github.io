@@ -1,16 +1,20 @@
-const CACHE_NAME = "matchup-pulse-v17";
-const APP_SHELL = [
+const CACHE_NAME = "matchup-pulse-v18";
+const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
-  "./app.js",
   "./manifest.json",
-  "https://cdn.jsdelivr.net/npm/chart.js"
+  "./js/state.js",
+  "./js/espnApi.js",
+  "./js/analytics.js",
+  "./js/shareCard.js",
+  "./js/ui.js",
+  "./js/main.js"
 ];
 
 self.addEventListener("install", event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)).catch(() => {})
+    caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS))
   );
   self.skipWaiting();
 });
@@ -25,43 +29,18 @@ self.addEventListener("activate", event => {
 });
 
 self.addEventListener("fetch", event => {
-  const req = event.request;
-  if (req.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.origin !== location.origin) return;
 
-  const url = new URL(req.url);
-  const isLiveData =
-    url.hostname.includes("espn.com") ||
-    url.hostname.includes("raw.githubusercontent.com");
-
-  // Network-first with cache fallback for live ESPN & CSV data
-  if (isLiveData) {
-    event.respondWith(
-      fetch(req)
-        .then(res => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req))
-    );
-    return;
-  }
-
-  // Stale-while-revalidate for app shell & static assets
   event.respondWith(
-    caches.match(req).then(cached => {
-      const fetchPromise = fetch(req)
-        .then(res => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    fetch(event.request)
+      .then(response => {
+        if (response && response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request).then(cached => cached || Response.error()))
   );
 });
