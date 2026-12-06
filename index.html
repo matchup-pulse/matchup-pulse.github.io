@@ -52,91 +52,120 @@
 <body>
   <div class="ptr-indicator" id="ptrIndicator">↓ Release to refresh live scores</div>
   <div class="container" id="mainContainer">
-    <div class="topbar">
-      <div class="team-header">
-        <div class="app-logo">📈</div>
-        <div class="live-dot"></div>
-        <span class="empty-title" id="emptyAppTitle" style="display:none;">Matchup Pulse</span>
-        <select class="team-select-prominent" id="teamSelect" title="Switch Team"></select>
-      </div>
-      <div class="right-controls">
-        <select class="week-select" id="weekSelect" style="display:none;"></select>
-        <button class="icon-btn" id="refreshNowBtn" onclick="refreshNow()" title="Refresh live scores now"><span>↻</span></button>
-        <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
-        <button class="add-btn" onclick="openModal()">+ Team</button>
-      </div>
-    </div>
 
-    <div class="hero-card">
-      <div class="hero-top">
-        <div>
-          <span class="sport-pill" id="sportLabel">🏈 Fantasy Football</span>
-          <div class="hero-prob" id="heroProb">--%</div>
+    <!-- HOME SCREEN VIEW -->
+    <div id="homeView">
+      <div class="home-topbar">
+        <div class="home-brand">
+          <div class="app-logo large">📈</div>
+          <div>
+            <h1 class="home-title">Matchup Pulse</h1>
+            <div class="home-subtitle">Live Fantasy Win% Tracker</div>
+          </div>
         </div>
-        <div id="deltaBadge" class="delta-badge delta-flat">--</div>
-      </div>
-
-      <div class="matchup-row">
-        <div class="team-block">
-          <span class="team-tag" id="myLabel">My Team</span>
-          <span class="team-score" id="myScore">--</span>
-          <span class="team-proj" id="myProj">Proj: --</span>
-        </div>
-        <div class="team-block right">
-          <span class="team-tag" id="oppLabel">Opponent</span>
-          <span class="team-score" id="oppScore">--</span>
-          <span class="team-proj" id="oppProj">Proj: --</span>
+        <div class="right-controls">
+          <button class="icon-btn" id="homeRefreshBtn" onclick="refreshNow()" title="Refresh all teams"><span>↻</span></button>
+          <button class="icon-btn" id="homeThemeBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
         </div>
       </div>
 
-      <div class="prob-bar-track">
-        <div class="prob-bar-fill" id="probBar" style="width: 50%"></div>
+      <div class="home-teams-list" id="homeTeamsList"></div>
+
+      <button class="home-add-btn" onclick="openModal()">+ Add Team</button>
+
+      <div class="footer" style="margin-top: 20px;">
+        <div id="homeLastUpdated">Tap a team to view its momentum timeline</div>
+        <div class="footer-hint">Tap ↻ or pull down to refresh all win percentages</div>
       </div>
     </div>
 
-    <div class="chart-card">
-      <div class="chart-header">
-        <span class="chart-title">Momentum Timeline</span>
-        <span class="chart-sub" id="stepCount">t = 0</span>
-      </div>
-      <div class="chart-wrapper">
-        <canvas id="winChart"></canvas>
-        <div class="bye-empty-state" id="byeEmptyState">
-          <div class="bye-icon">🛋️</div>
-          <div class="bye-title">On Bye This Week</div>
-          <div class="bye-sub">No head-to-head opponent this scoring period. Use the week dropdown above to view past matchups.</div>
+    <!-- TEAM DETAIL VIEW -->
+    <div id="teamView" style="display:none;">
+      <div class="topbar">
+        <div class="team-header">
+          <button class="home-nav-btn" onclick="goHome()" title="Back to Home Screen">🏠</button>
+          <div class="live-dot"></div>
+          <select class="team-select-prominent" id="teamSelect" title="Switch Team"></select>
+        </div>
+        <div class="right-controls">
+          <select class="week-select" id="weekSelect" style="display:none;"></select>
+          <button class="icon-btn" id="refreshNowBtn" onclick="refreshNow()" title="Refresh live scores now"><span>↻</span></button>
+          <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
+          <button class="add-btn" onclick="openModal()">+ Team</button>
         </div>
       </div>
-    </div>
 
-    <div class="stats-grid">
-      <div class="stat-pill"><div class="k" id="peakLabel">Peak Win%</div><div class="v" id="peakProb" style="color: var(--green-text);">--%</div></div>
-      <div class="stat-pill"><div class="k" id="lowLabel">Low Win%</div><div class="v" id="lowProb" style="color: var(--red-text);">--%</div></div>
-      <div class="stat-pill"><div class="k" id="marginLabel">Proj Margin</div><div class="v" id="projMargin">--</div></div>
-    </div>
+      <div class="hero-card">
+        <div class="hero-top">
+          <div>
+            <span class="sport-pill" id="sportLabel">🏈 Fantasy Football</span>
+            <div class="hero-prob" id="heroProb">--%</div>
+          </div>
+          <div id="deltaBadge" class="delta-badge delta-flat">--</div>
+        </div>
 
-    <!-- H2H Category Breakdown Table -->
-    <div class="cat-card" id="catBreakdownCard">
-      <div class="cat-card-header">
-        <span class="cat-card-title">Category Breakdown</span>
-        <span class="cat-card-sub" id="catRecordSub">--</span>
+        <div class="matchup-row">
+          <div class="team-block">
+            <span class="team-tag" id="myLabel">My Team</span>
+            <span class="team-score" id="myScore">--</span>
+            <span class="team-proj" id="myProj">Proj: --</span>
+          </div>
+          <div class="team-block right">
+            <span class="team-tag" id="oppLabel">Opponent</span>
+            <span class="team-score" id="oppScore">--</span>
+            <span class="team-proj" id="oppProj">Proj: --</span>
+          </div>
+        </div>
+
+        <div class="prob-bar-track">
+          <div class="prob-bar-fill" id="probBar" style="width: 50%"></div>
+        </div>
       </div>
-      <table class="cat-table">
-        <thead>
-          <tr>
-            <th>Category</th>
-            <th id="catMyHeader">My Team</th>
-            <th colspan="2">Advantage</th>
-            <th id="catOppHeader">Opponent</th>
-          </tr>
-        </thead>
-        <tbody id="catTableBody"></tbody>
-      </table>
-    </div>
 
-    <div class="footer">
-      <div id="lastUpdated">Syncing live feed...</div>
-      <div class="footer-hint">Tap ↻ or pull down to refresh live scores</div>
+      <div class="chart-card">
+        <div class="chart-header">
+          <span class="chart-title">Momentum Timeline</span>
+          <span class="chart-sub" id="stepCount">t = 0</span>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="winChart"></canvas>
+          <div class="bye-empty-state" id="byeEmptyState">
+            <div class="bye-icon">🛋️</div>
+            <div class="bye-title">On Bye This Week</div>
+            <div class="bye-sub">No head-to-head opponent this scoring period. Use the week dropdown above to view past matchups.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-pill"><div class="k" id="peakLabel">Peak Win%</div><div class="v" id="peakProb" style="color: var(--green-text);">--%</div></div>
+        <div class="stat-pill"><div class="k" id="lowLabel">Low Win%</div><div class="v" id="lowProb" style="color: var(--red-text);">--%</div></div>
+        <div class="stat-pill"><div class="k" id="marginLabel">Proj Margin</div><div class="v" id="projMargin">--</div></div>
+      </div>
+
+      <!-- H2H Category Breakdown Table -->
+      <div class="cat-card" id="catBreakdownCard">
+        <div class="cat-card-header">
+          <span class="cat-card-title">Category Breakdown</span>
+          <span class="cat-card-sub" id="catRecordSub">--</span>
+        </div>
+        <table class="cat-table">
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th id="catMyHeader">My Team</th>
+              <th colspan="2">Advantage</th>
+              <th id="catOppHeader">Opponent</th>
+            </tr>
+          </thead>
+          <tbody id="catTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="footer">
+        <div id="lastUpdated">Syncing live feed...</div>
+        <div class="footer-hint">Tap ↻ or pull down to refresh live scores</div>
+      </div>
     </div>
   </div>
 
