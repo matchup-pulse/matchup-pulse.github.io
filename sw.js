@@ -1,7 +1,9 @@
-const CACHE_NAME = "matchup-pulse-v1";
+const CACHE_NAME = "matchup-pulse-v2";
 const APP_SHELL = [
   "./",
   "./index.html",
+  "./styles.css",
+  "./app.js",
   "./manifest.json",
   "https://cdn.jsdelivr.net/npm/chart.js"
 ];
