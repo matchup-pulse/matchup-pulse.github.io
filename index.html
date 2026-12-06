@@ -89,6 +89,7 @@
         </div>
         <div class="right-controls">
           <select class="week-select" id="weekSelect" style="display:none;"></select>
+          <button class="icon-btn" id="shareCardBtn" onclick="shareMatchupCard()" title="Share Matchup Snapshot Card">📸</button>
           <button class="icon-btn" id="refreshNowBtn" onclick="refreshNow()" title="Refresh live scores now"><span>↻</span></button>
           <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
           <button class="add-btn" onclick="openModal()">+ Team</button>
@@ -109,11 +110,13 @@
             <span class="team-tag" id="myLabel">My Team</span>
             <span class="team-score" id="myScore">--</span>
             <span class="team-proj" id="myProj">Proj: --</span>
+            <span class="roster-pill" id="myRosterStatus" style="display:none;"></span>
           </div>
           <div class="team-block right">
             <span class="team-tag" id="oppLabel">Opponent</span>
             <span class="team-score" id="oppScore">--</span>
             <span class="team-proj" id="oppProj">Proj: --</span>
+            <span class="roster-pill" id="oppRosterStatus" style="display:none;"></span>
           </div>
         </div>
 
@@ -143,6 +146,18 @@
         <div class="stat-pill"><div class="k" id="marginLabel">Proj Margin</div><div class="v" id="projMargin">--</div></div>
       </div>
 
+      <!-- Biggest Swing / Turning Point Callout -->
+      <div class="swing-card" id="swingCalloutCard" style="display:none;">
+        <div class="swing-top">
+          <span class="swing-kicker">⚡ Biggest Turning Point</span>
+          <span class="swing-time" id="swingTime">--</span>
+        </div>
+        <div class="swing-main">
+          <span class="swing-delta" id="swingDelta">--</span>
+          <span class="swing-cause" id="swingCause">Analyzing play-by-play impact...</span>
+        </div>
+      </div>
+
       <!-- H2H Category Breakdown Table -->
       <div class="cat-card" id="catBreakdownCard">
         <div class="cat-card-header">
@@ -164,7 +179,7 @@
 
       <div class="footer">
         <div id="lastUpdated">Syncing live feed...</div>
-        <div class="footer-hint">Tap ↻ or pull down to refresh live scores</div>
+        <div class="footer-hint">Tap 📸 to share snapshot • Tap ↻ or pull down to refresh</div>
       </div>
     </div>
   </div>
@@ -228,6 +243,19 @@
         <button class="btn-primary" id="modalSaveBtn" onclick="saveNewTeam()">Save & Switch</button>
       </div>
       <div class="saved-list" id="savedTeamsList"></div>
+    </div>
+  </div>
+
+  <!-- Snapshot Preview / Fallback Modal (for browsers without Web Share file support) -->
+  <div class="modal-backdrop" id="shareModal">
+    <div class="modal" style="text-align:center;">
+      <h2>📸 Matchup Snapshot</h2>
+      <p>Save or copy this card to share in your league chat.</p>
+      <img id="sharePreviewImg" alt="Matchup Pulse Snapshot" style="width:100%; border-radius:14px; border:1px solid var(--border); margin-bottom:12px;" />
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeShareModal()">Close</button>
+        <a id="shareDownloadLink" class="btn-primary" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;" download="matchup-pulse.png">Download PNG</a>
+      </div>
     </div>
   </div>
 
