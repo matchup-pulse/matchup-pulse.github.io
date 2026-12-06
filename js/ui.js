@@ -5,10 +5,21 @@ import {
   state,
   parseUtcTimestamp,
   formatLocalTimestamp,
-  formatAxisTimestamp,
   persistUpdatedTeam
 } from "./state.js";
 import { updateRosterCounts, renderBiggestSwing } from "./analytics.js";
+
+function formatAxisTimestamp(rawTs, sameDayOnly = false) {
+  if (!rawTs) return "";
+  if (rawTs === "Live Now") return "Now";
+  const d = parseUtcTimestamp(rawTs);
+  if (!d) return rawTs;
+
+  const timePart = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (sameDayOnly) return timePart;
+  const dayPart = d.toLocaleDateString([], { weekday: "short" });
+  return `${dayPart} ${timePart}`;
+}
 
 const fiftyLinePlugin = {
   id: 'fiftyLine',
@@ -527,7 +538,7 @@ export function renderWeek(weekNum) {
   document.getElementById("stepCount").textContent = rows.length > 1
     ? `${firstTimeLabel} – ${lastTimeLabel}`
     : lastTimeLabel;
-document.getElementById("lastUpdated").textContent = updatedText;
+  document.getElementById("lastUpdated").textContent = updatedText;
 
   // Compress long flat stretches (keep start & end of runs where win_pct & scores barely move)
   const displayPoints = [];
