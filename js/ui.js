@@ -552,19 +552,22 @@ export function renderWeek(weekNum) {
   const ttBody = cs.getPropertyValue("--tooltip-body").trim();
   const pointFill = state.currentTheme === "light" ? "#0f172a" : "#f8fafc";
 
-  // Dynamic point radii: 5.5px global extrema, 3.5px local extrema, 1px standard points
+// Dynamic point radii: 6px global extrema (first occurrence), 4.5px local extrema, 0px regular points (still hoverable!)
+  const firstPeakIdx = probs.indexOf(peakPct);
+  const firstLowIdx = probs.indexOf(lowPct);
+
   const pointRadii = probs.map((val, i) => {
-    if (probs.length <= 2) return 4;
-    if (val === peakPct || val === lowPct) return 5.5;
+    if (probs.length <= 2) return 4.5;
+    if (i === firstPeakIdx || i === firstLowIdx) return 6;
 
     if (i > 0 && i < probs.length - 1) {
       const prevVal = probs[i - 1];
       const nextVal = probs[i + 1];
       const isLocalPeak = val > prevVal && val >= nextVal && (val - Math.min(prevVal, nextVal) >= 1.5);
       const isLocalValley = val < prevVal && val <= nextVal && (Math.max(prevVal, nextVal) - val >= 1.5);
-      if (isLocalPeak || isLocalValley) return 3.5;
+      if (isLocalPeak || isLocalValley) return 4.5;
     }
-    return 1;
+    return 0;
   });
 
   if (state.chartInstance) state.chartInstance.destroy();
