@@ -185,8 +185,15 @@ export async function fetchLiveEspnSnapshot(team) {
       const leaderPts = Number((others.length ? Math.max(...others) : myPts).toFixed(1));
       const maxPossible = scoringType === "ROTO" ? (teamsList.length || 10) * numCats : Math.max(myPts, leaderPts, 1);
       const pct = Math.min(99.9, Math.max(0.1, Number(((myPts / Math.max(1, maxPossible)) * 100).toFixed(1))));
-      snap.push({ timestamp: "Live Now", week: data.scoringPeriodId || wk, my_live: myPts, opp_live: leaderPts, my_proj: maxPossible, opp_proj: leaderPts, win_pct: pct });
-      return snap;
+      snap.push({
+        timestamp: "Live Now",
+        week: wk,
+        my_live: myPts,
+        opp_live: leaderPts,
+        my_proj: maxPossible,
+        opp_proj: leaderPts,
+        win_pct: pct
+      });
     }
 
     for (const m of (data.schedule || [])) {
