@@ -1,3 +1,4 @@
+export const REPO_RAW = "https://raw.githubusercontent.com/matchup-pulse/matchup-pulse.github.io/main";
 export const REGISTER_WORKER_URL = "https://mp-register.eddieh2712.workers.dev";
 
 export const SPORT_LABELS = {
