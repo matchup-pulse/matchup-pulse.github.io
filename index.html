@@ -99,20 +99,26 @@
       </footer>
     </div>
 
-    <!-- TEAM DETAIL VIEW -->
+    <!-- TEAM DETAIL VIEW (Redesigned 2-Row Header) -->
     <div id="teamView" style="display:none;">
-      <div class="topbar">
-        <div class="team-header">
-          <button class="home-nav-btn" onclick="goHome()" title="Back to Home Screen">🏠</button>
+      <div class="topbar-stacked">
+        <div class="topbar-row-1">
+          <button class="home-nav-btn" onclick="goHome()" title="Back to Home Screen">
+            <span>🏠</span>
+            <span class="home-nav-label">Home</span>
+          </button>
+          <div class="right-controls">
+            <select class="week-select" id="weekSelect" style="display:none;"></select>
+            <button class="icon-btn mobile-only-share" id="shareCardBtn" onclick="shareMatchupCard()" title="Share Matchup Snapshot Card">📸</button>
+            <button class="icon-btn" id="refreshNowBtn" onclick="refreshNow()" title="Refresh live scores now"><span>↻</span></button>
+            <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
+            <button class="add-btn" onclick="openModal()">+ Team</button>
+          </div>
+        </div>
+
+        <div class="topbar-row-2">
           <div class="live-dot"></div>
           <select class="team-select-prominent" id="teamSelect" title="Switch Team"></select>
-        </div>
-        <div class="right-controls">
-          <select class="week-select" id="weekSelect" style="display:none;"></select>
-          <button class="icon-btn" id="shareCardBtn" onclick="shareMatchupCard()" title="Share Matchup Snapshot Card">📸</button>
-          <button class="icon-btn" id="refreshNowBtn" onclick="refreshNow()" title="Refresh live scores now"><span>↻</span></button>
-          <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch Light / Dark Mode">☀️</button>
-          <button class="add-btn" onclick="openModal()">+ Team</button>
         </div>
       </div>
 
@@ -274,11 +280,11 @@
     </div>
   </div>
 
-  <!-- Snapshot Preview / Fallback Modal -->
+  <!-- Snapshot Preview Modal -->
   <div class="modal-backdrop" id="shareModal">
     <div class="modal" style="text-align:center;">
       <h2>📸 Matchup Snapshot</h2>
-      <p>Save or copy this card to share in your league chat.</p>
+      <p>Press and hold the image below to share or save it to your photos.</p>
       <img id="sharePreviewImg" alt="Matchup Pulse Snapshot" style="width:100%; border-radius:14px; border:1px solid var(--border); margin-bottom:12px;" />
       <div class="modal-actions">
         <button class="btn-secondary" onclick="closeShareModal()">Close</button>
