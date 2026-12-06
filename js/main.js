@@ -40,7 +40,38 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+const LIVE_POLL_INTERVAL_MS = 60000;
+let livePollTimer = null;
+
+function stopLivePolling() {
+  if (livePollTimer) {
+    clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+}
+
+function startLivePolling() {
+  stopLivePolling();
+  if (state.currentView !== "team" || !state.activeTeam || document.hidden) return;
+
+  livePollTimer = setInterval(() => {
+    if (state.currentView === "team" && state.activeTeam && !document.hidden) {
+      loadActiveTeamData(true);
+    }
+  }, LIVE_POLL_INTERVAL_MS);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopLivePolling();
+  } else if (state.currentView === "team" && state.activeTeam) {
+    loadActiveTeamData(true);
+    startLivePolling();
+  }
+});
+
 function goHome() {
+  stopLivePolling();
   state.currentView = "home";
   document.getElementById("homeView").style.display = "block";
   document.getElementById("teamView").style.display = "none";
@@ -61,6 +92,7 @@ function openTeam(teamId) {
   document.getElementById("teamView").style.display = "block";
   renderTeamDropdown();
   loadActiveTeamData();
+  startLivePolling();
 }
 
 async function refreshHomeSummary() {
@@ -139,6 +171,7 @@ function renderTeamDropdown() {
     localStorage.setItem("mp_active_team", state.activeTeam.id);
     renderTeamDropdown();
     loadActiveTeamData();
+    startLivePolling();
   };
 }
 
@@ -246,6 +279,7 @@ function refreshNow() {
   loadActiveTeamData(true).finally(() => {
     setTimeout(() => btn.classList.remove("spinning"), 450);
   });
+  startLivePolling();
 }
 
 async function saveNewTeam() {
