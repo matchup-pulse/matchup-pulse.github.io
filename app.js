@@ -18,6 +18,12 @@ const SPORT_ICONS = {
   fhl: "🏒",
   flb: "⚾"
 };
+const SCOREBOARD_ENDPOINTS = {
+  ffl: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
+  fba: "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+  fhl: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard",
+  flb: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard"
+};
 
 const ESPN_STAT_LABELS = {
   fba: {
@@ -54,13 +60,19 @@ function getActiveMatchupPeriod(data) {
   return data?.status?.currentMatchupPeriod || data?.scoringPeriodId || 1;
 }
 
+function parseUtcTimestamp(rawTs) {
+  if (!rawTs) return null;
+  if (rawTs === "Live Now") return new Date();
+  const utcMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:\s*UTC)?$/i);
+  if (!utcMatch) return null;
+  const d = new Date(`${utcMatch[1]}T${utcMatch[2]}:00Z`);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 function formatLocalTimestamp(rawTs) {
   if (!rawTs || rawTs === "Live Now") return rawTs || "";
-  const utcMatch = rawTs.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:\s*UTC)?$/i);
-  if (!utcMatch) return rawTs;
-  const iso = `${utcMatch[1]}T${utcMatch[2]}:00Z`;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return rawTs;
+  const d = parseUtcTimestamp(rawTs);
+  if (!d) return rawTs;
 
   const now = new Date();
   const isToday = d.toDateString() === now.toDateString();
@@ -72,11 +84,13 @@ function formatLocalTimestamp(rawTs) {
 
 let teams = [];
 let activeTeam = null;
-let currentView = "home"; // "home" | "team"
+let currentView = "home";
 let editingTeamId = null;
 let allRows = [];
 let leagueScheduleCache = null;
+let proScoreboardCache = {};
 let chartInstance = null;
+let currentSnapshotMeta = null;
 let currentTheme = localStorage.getItem("mp_theme") || "dark";
 
 /* Light / Dark Theme Handling */
@@ -266,11 +280,30 @@ function parseEspnUrl(raw) {
   }
 }
 
+async function fetchProScoreboardEvents(sport) {
+  const cached = proScoreboardCache[sport];
+  if (cached && (Date.now() - cached.fetchedAt) < 45000) {
+    return cached.events;
+  }
+  const url = SCOREBOARD_ENDPOINTS[sport];
+  if (!url) return [];
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const events = data.events || [];
+    proScoreboardCache[sport] = { fetchedAt: Date.now(), events };
+    return events;
+  } catch (e) {
+    return [];
+  }
+}
+
 async function lookupRealEspnNames(sport, leagueId, teamId) {
   if (!leagueId || !teamId) return null;
   try {
     const season = getCurrentSeason(sport);
-    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${sport}/seasons/${season}/segments/0/leagues/${leagueId}?view=mTeam&view=mMatchupScore&view=mSettings&view=mStandings`;
+    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${sport}/seasons/${season}/segments/0/leagues/${leagueId}?view=mTeam&view=mMatchupScore&view=mSettings&view=mStandings&view=mRoster`;
     const res = await fetch(url);
     if (!res.ok) return null;
     const data = await res.json();
@@ -333,6 +366,512 @@ async function lookupRealEspnNames(sport, leagueId, teamId) {
   }
 }
 
+/* Compute Active & Remaining Starting Players for Both Teams */
+async function updateRosterCounts(weekNum) {
+  const myPill = document.getElementById("myRosterStatus");
+  const oppPill = document.getElementById("oppRosterStatus");
+  if (!myPill || !oppPill) return;
+
+  const isSeasonStandings = ["ROTO", "SEASON_POINTS", "POINTS"].includes(activeTeam?.scoringType);
+  if (isSeasonStandings || !leagueScheduleCache || leagueScheduleCache.leagueId !== String(activeTeam?.leagueId)) {
+    myPill.style.display = "none";
+    oppPill.style.display = "none";
+    return;
+  }
+
+  const data = leagueScheduleCache.data;
+  const activeWk = getActiveMatchupPeriod(data);
+  if (weekNum !== activeWk) {
+    myPill.style.display = "none";
+    oppPill.style.display = "none";
+    return;
+  }
+
+  const myTeamId = Number(activeTeam.teamId);
+  const matchup = (data.schedule || []).find(m =>
+    m.matchupPeriodId === weekNum &&
+    (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
+  );
+  if (!matchup) {
+    myPill.style.display = "none";
+    oppPill.style.display = "none";
+    return;
+  }
+
+  const oppTeamId = matchup.home?.teamId === myTeamId
+    ? Number(matchup.away?.teamId)
+    : Number(matchup.home?.teamId);
+
+  const events = await fetchProScoreboardEvents(activeTeam.sport);
+  const proTeamState = {};
+  for (const ev of events) {
+    const state = ev.status?.type?.state || "pre";
+    const comp = ev.competitions?.[0];
+    for (const c of (comp?.competitors || [])) {
+      const pId = Number(c.id || c.team?.id);
+      if (pId) proTeamState[pId] = state;
+    }
+  }
+
+  function countTeamRoster(tId) {
+    const teamObj = (data.teams || []).find(t => t.id === tId);
+    const entries = teamObj?.roster?.entries || [];
+    if (!entries.length) return null;
+
+    let active = 0;
+    let left = 0;
+    let totalStarters = 0;
+
+    for (const entry of entries) {
+      // Exclude bench (20) and IR (21)
+      if (entry.lineupSlotId >= 20) continue;
+      const pInfo = entry.playerPoolEntry?.player || {};
+      const injury = (pInfo.injuryStatus || "").toUpperCase();
+      if (injury === "OUT" || injury === "IR" || injury === "SUSPENSION") continue;
+
+      totalStarters++;
+      const proId = Number(pInfo.proTeamId);
+      const state = proTeamState[proId] || "pre";
+      if (state === "in") active++;
+      else if (state === "pre") left++;
+    }
+
+    if (!totalStarters) return null;
+    return { active, left, totalStarters };
+  }
+
+  function applyPill(el, counts) {
+    if (!counts) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "inline-block";
+    if (counts.active === 0 && counts.left === 0) {
+      el.textContent = "All starters final";
+      el.classList.remove("has-live");
+    } else {
+      el.textContent = `${counts.active} active • ${counts.left} left`;
+      el.classList.toggle("has-live", counts.active > 0);
+    }
+  }
+
+  applyPill(myPill, countTeamRoster(myTeamId));
+  applyPill(oppPill, countTeamRoster(oppTeamId));
+}
+
+/* Biggest Turning Point / Swing Analysis with Play-by-Play Cause */
+function getSwingCauseCache() {
+  try {
+    return JSON.parse(localStorage.getItem("mp_swing_causes") || "{}");
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveSwingCauseCache(key, text) {
+  try {
+    const cache = getSwingCauseCache();
+    cache[key] = text;
+    localStorage.setItem("mp_swing_causes", JSON.stringify(cache));
+  } catch (e) {}
+}
+
+function findMatchingStarterHighlight(data, myTeamId, oppTeamId, proTeamIdsInWindow, isPositiveSwing) {
+  const targetTeamId = isPositiveSwing ? myTeamId : oppTeamId;
+  const teamObj = (data?.teams || []).find(t => t.id === targetTeamId);
+  const entries = teamObj?.roster?.entries || [];
+  let bestStarter = null;
+  let bestPts = -1;
+
+  for (const entry of entries) {
+    if (entry.lineupSlotId >= 20) continue;
+    const pInfo = entry.playerPoolEntry?.player || {};
+    const proId = Number(pInfo.proTeamId);
+    const pts = Number(entry.playerPoolEntry?.appliedStatTotal ?? 0);
+    if (proTeamIdsInWindow.has(proId) && pts > bestPts) {
+      bestPts = pts;
+      bestStarter = { name: pInfo.fullName, pts };
+    }
+  }
+  return bestStarter;
+}
+
+async function renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings) {
+  const card = document.getElementById("swingCalloutCard");
+  if (!card || rows.length < 2 || isSeasonStandings) {
+    if (card) card.style.display = "none";
+    return;
+  }
+
+  let maxAbsDelta = 0;
+  let bestIdx = -1;
+  for (let i = 1; i < rows.length; i++) {
+    const d = rows[i].win_pct - rows[i - 1].win_pct;
+    if (Math.abs(d) > maxAbsDelta) {
+      maxAbsDelta = Math.abs(d);
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx === -1 || maxAbsDelta < 0.5) {
+    card.style.display = "none";
+    return;
+  }
+
+  const curr = rows[bestIdx];
+  const prev = rows[bestIdx - 1];
+  const delta = curr.win_pct - prev.win_pct;
+  const isUp = delta >= 0;
+  const sign = isUp ? "+" : "";
+
+  card.style.display = "block";
+  card.className = `swing-card ${isUp ? "swing-up" : "swing-down"}`;
+  document.getElementById("swingTime").textContent = formatLocalTimestamp(curr.timestamp);
+
+  const deltaEl = document.getElementById("swingDelta");
+  deltaEl.textContent = `${sign}${delta.toFixed(1)}%`;
+  deltaEl.className = `swing-delta ${isUp ? "up" : "down"}`;
+
+  const cacheKey = `${activeTeam.id}_wk${weekNum}_${curr.timestamp}`;
+  const cachedCause = getSwingCauseCache()[cacheKey];
+  if (cachedCause) {
+    document.getElementById("swingCause").textContent = cachedCause;
+    return;
+  }
+
+  // Build immediate fallback summary from score/projection shift
+  const myScoreDiff = curr.my_live - prev.my_live;
+  const oppScoreDiff = curr.opp_live - prev.opp_live;
+  const myProjDiff = curr.my_proj - prev.my_proj;
+  const oppProjDiff = curr.opp_proj - prev.opp_proj;
+
+  let fallbackCause = "";
+  if (isCat) {
+    fallbackCause = `${activeTeam.name} shifted from ${Math.round(prev.my_live)}-${Math.round(prev.opp_live)} to ${Math.round(curr.my_live)}-${Math.round(curr.opp_live)} categories`;
+  } else if (isUp && myScoreDiff >= 5) {
+    fallbackCause = `${activeTeam.name} surged +${myScoreDiff.toFixed(1)} pts (${prev.my_live.toFixed(1)} → ${curr.my_live.toFixed(1)})`;
+  } else if (!isUp && oppScoreDiff >= 5) {
+    fallbackCause = `${activeTeam.oppName || "Opponent"} surged +${oppScoreDiff.toFixed(1)} pts (${prev.opp_live.toFixed(1)} → ${curr.opp_live.toFixed(1)})`;
+  } else if (Math.abs(myProjDiff) >= 3 || Math.abs(oppProjDiff) >= 3) {
+    fallbackCause = `Projection swing (${activeTeam.name} ${myProjDiff >= 0 ? "+" : ""}${myProjDiff.toFixed(1)} vs ${oppProjDiff >= 0 ? "+" : ""}${oppProjDiff.toFixed(1)} proj)`;
+  } else {
+    fallbackCause = `Score moved to ${curr.my_live.toFixed(1)} – ${curr.opp_live.toFixed(1)}`;
+  }
+
+  document.getElementById("swingCause").textContent = fallbackCause;
+
+  // Enrich with real play-by-play / scoring play from ESPN scoreboard if swing happened recently
+  const swingDate = parseUtcTimestamp(curr.timestamp);
+  if (!swingDate) return;
+  const minsAgo = (Date.now() - swingDate.getTime()) / 60000;
+  if (minsAgo > 360) {
+    saveSwingCauseCache(cacheKey, fallbackCause);
+    return;
+  }
+
+  try {
+    const events = await fetchProScoreboardEvents(activeTeam.sport);
+    const activeProIds = new Set();
+    let bestPlayText = null;
+
+    for (const ev of events) {
+      const state = ev.status?.type?.state || "pre";
+      const comp = ev.competitions?.[0];
+      if (!comp) continue;
+
+      if (state === "in" || state === "post") {
+        for (const c of (comp.competitors || [])) {
+          const pid = Number(c.id || c.team?.id);
+          if (pid) activeProIds.add(pid);
+        }
+      }
+
+      if (state === "in") {
+        const lastPlay = comp.situation?.lastPlay?.text;
+        const scoringPlays = comp.scoringPlays || [];
+        const latestScorePlay = scoringPlays.length ? scoringPlays[scoringPlays.length - 1]?.text : null;
+        const candidatePlay = latestScorePlay || lastPlay;
+        if (candidatePlay && !bestPlayText) {
+          bestPlayText = candidatePlay;
+        }
+      }
+    }
+
+    const data = leagueScheduleCache?.data;
+    const myTeamId = Number(activeTeam.teamId);
+    const matchup = (data?.schedule || []).find(m =>
+      m.matchupPeriodId === weekNum &&
+      (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
+    );
+    const oppTeamId = matchup
+      ? (matchup.home?.teamId === myTeamId ? Number(matchup.away?.teamId) : Number(matchup.home?.teamId))
+      : null;
+
+    const starterHit = data ? findMatchingStarterHighlight(data, myTeamId, oppTeamId, activeProIds, isUp) : null;
+
+    let enriched = fallbackCause;
+    if (bestPlayText && starterHit) {
+      const cleanPlay = bestPlayText.length > 78 ? bestPlayText.slice(0, 75) + "..." : bestPlayText;
+      enriched = `${cleanPlay} • ${starterHit.name} (${starterHit.pts.toFixed(1)} pts)`;
+    } else if (bestPlayText) {
+      enriched = bestPlayText.length > 90 ? bestPlayText.slice(0, 87) + "..." : bestPlayText;
+    } else if (starterHit && starterHit.pts > 0) {
+      enriched = `${starterHit.name} (${starterHit.pts.toFixed(1)} pts) • ${fallbackCause}`;
+    }
+
+    document.getElementById("swingCause").textContent = enriched;
+    saveSwingCauseCache(cacheKey, enriched);
+  } catch (e) {}
+}
+
+/* Shareable Matchup Snapshot Card Generator (1080x1350 PNG with Matchup Pulse Branding) */
+function closeShareModal() {
+  document.getElementById("shareModal").classList.remove("open");
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+async function shareMatchupCard() {
+  if (!activeTeam || !currentSnapshotMeta) {
+    alert("Open an active matchup first to generate a snapshot card.");
+    return;
+  }
+
+  const meta = currentSnapshotMeta;
+  const W = 1080, H = 1350;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+
+  // Background gradient
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, "#131c31");
+  bg.addColorStop(0.55, "#090d16");
+  bg.addColorStop(1, "#060911");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Outer card frame
+  drawRoundedRect(ctx, 36, 36, W - 72, H - 72, 42);
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Top Pill: Sport & Week
+  ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+  drawRoundedRect(ctx, 76, 82, 420, 52, 16);
+  ctx.fill();
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "700 24px Inter, -apple-system, sans-serif";
+  ctx.fillText(`${meta.sportLabel.toUpperCase()} • WK ${meta.weekNum}`, 100, 116);
+
+  // Delta badge top-right
+  const diff = meta.diff;
+  const deltaText = diff > 0.05 ? `▲ +${diff.toFixed(1)}%` : (diff < -0.05 ? `▼ ${diff.toFixed(1)}%` : "— 0.0%");
+  ctx.fillStyle = diff > 0.05 ? "rgba(16, 185, 129, 0.2)" : (diff < -0.05 ? "rgba(244, 63, 94, 0.2)" : "rgba(148, 163, 184, 0.18)");
+  drawRoundedRect(ctx, W - 280, 82, 204, 52, 26);
+  ctx.fill();
+  ctx.fillStyle = diff > 0.05 ? "#34d399" : (diff < -0.05 ? "#fb7185" : "#94a3b8");
+  ctx.font = "800 24px Inter, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(deltaText, W - 178, 116);
+  ctx.textAlign = "left";
+
+  // Hero Win%
+  ctx.fillStyle = meta.winPct >= 50 ? "#34d399" : "#fb7185";
+  ctx.font = "800 124px Inter, -apple-system, sans-serif";
+  ctx.fillText(`${meta.winPct.toFixed(1)}%`, 76, 265);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "700 24px Inter, -apple-system, sans-serif";
+  ctx.fillText("LIVE WIN PROBABILITY", 82, 306);
+
+  // Matchup Score Box
+  drawRoundedRect(ctx, 76, 344, W - 152, 230, 28);
+  ctx.fillStyle = "#111827";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Left Team
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "700 24px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.myName.slice(0, 22).toUpperCase(), 112, 398);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "800 62px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.myScoreText, 112, 470);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "600 24px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.mySubText, 112, 514);
+
+  // Right Team
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "700 24px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.oppName.slice(0, 22).toUpperCase(), W - 112, 398);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "800 62px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.oppScoreText, W - 112, 470);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "600 24px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.oppSubText, W - 112, 514);
+  ctx.textAlign = "left";
+
+  // Win Probability Bar
+  const barX = 112, barY = 536, barW = W - 224, barH = 16;
+  drawRoundedRect(ctx, barX, barY, barW, barH, 8);
+  ctx.fillStyle = "rgba(244, 63, 94, 0.35)";
+  ctx.fill();
+  const fillW = Math.max(16, (Math.min(100, Math.max(0, meta.winPct)) / 100) * barW);
+  drawRoundedRect(ctx, barX, barY, fillW, barH, 8);
+  ctx.fillStyle = "#10b981";
+  ctx.fill();
+
+  // Momentum Chart Box
+  const cBoxX = 76, cBoxY = 604, cBoxW = W - 152, cBoxH = 420;
+  drawRoundedRect(ctx, cBoxX, cBoxY, cBoxW, cBoxH, 28);
+  ctx.fillStyle = "#111827";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+  ctx.stroke();
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "700 26px Inter, -apple-system, sans-serif";
+  ctx.fillText("Momentum Timeline", cBoxX + 34, cBoxY + 52);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "600 22px Inter, -apple-system, sans-serif";
+  ctx.fillText(`Peak ${meta.peakPct.toFixed(1)}% • Low ${meta.lowPct.toFixed(1)}%`, cBoxX + cBoxW - 34, cBoxY + 52);
+  ctx.textAlign = "left";
+
+  // Plot area inside Chart Box
+  const pX = cBoxX + 76, pY = cBoxY + 86, pW = cBoxW - 114, pH = cBoxH - 132;
+  const midY = pY + pH / 2;
+
+  // 50% dashed line
+  ctx.save();
+  ctx.beginPath();
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.38)";
+  ctx.lineWidth = 2;
+  ctx.moveTo(pX, midY);
+  ctx.lineTo(pX + pW, midY);
+  ctx.stroke();
+  ctx.restore();
+
+  // Y-axis labels
+  ctx.fillStyle = "#64748b";
+  ctx.font = "600 20px Inter, -apple-system, sans-serif";
+  ctx.fillText("100%", cBoxX + 18, pY + 14);
+  ctx.fillText("50%", cBoxX + 26, midY + 7);
+  ctx.fillText("0%", cBoxX + 36, pY + pH);
+
+  // Draw Win% Curve
+  const pts = meta.probs;
+  if (pts.length > 0) {
+    const coords = pts.map((val, idx) => ({
+      x: pts.length === 1 ? pX + pW / 2 : pX + (idx / (pts.length - 1)) * pW,
+      y: pY + ((100 - val) / 100) * pH,
+      val
+    }));
+
+    if (coords.length > 1) {
+      for (let i = 1; i < coords.length; i++) {
+        const p0 = coords[i - 1], p1 = coords[i];
+        ctx.beginPath();
+        ctx.lineWidth = 6;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = (p0.val >= 50 && p1.val >= 50) ? "#10b981" :
+                          (p0.val < 50 && p1.val < 50) ? "#f43f5e" : "#38bdf8";
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+    const lastPt = coords[coords.length - 1];
+    ctx.beginPath();
+    ctx.arc(lastPt.x, lastPt.y, 10, 0, Math.PI * 2);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fill();
+  }
+
+  // Biggest Swing Callout Strip (if available)
+  const swingEl = document.getElementById("swingCalloutCard");
+  if (swingEl && swingEl.style.display !== "none") {
+    const sDelta = document.getElementById("swingDelta").textContent;
+    const sCause = document.getElementById("swingCause").textContent;
+    drawRoundedRect(ctx, 76, 1048, W - 152, 92, 20);
+    ctx.fillStyle = "rgba(56, 189, 248, 0.1)";
+    ctx.fill();
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = "800 20px Inter, -apple-system, sans-serif";
+    ctx.fillText(`⚡ BIGGEST SWING (${sDelta})`, 104, 1084);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "600 22px Inter, -apple-system, sans-serif";
+    const trimmedCause = sCause.length > 64 ? sCause.slice(0, 61) + "..." : sCause;
+    ctx.fillText(trimmedCause, 104, 1118);
+  }
+
+  // Small Matchup Pulse Logo & Watermark Footer
+  const footerY = 1235;
+  drawRoundedRect(ctx, 76, footerY - 36, 52, 52, 14);
+  ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = "30px serif";
+  ctx.fillText("📈", 87, footerY);
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "800 28px Inter, -apple-system, sans-serif";
+  ctx.fillText("Matchup Pulse", 144, footerY - 8);
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "600 20px Inter, -apple-system, sans-serif";
+  ctx.fillText("matchup-pulse.github.io", 144, footerY + 18);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "600 20px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.updatedText, W - 76, footerY + 4);
+  ctx.textAlign = "left";
+
+  const dataUrl = canvas.toDataURL("image/png");
+  try {
+    const blob = await (await fetch(dataUrl)).blob();
+    const file = new File([blob], "matchup-pulse.png", { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `${meta.myName} vs ${meta.oppName} • Matchup Pulse`,
+        text: `${meta.myName} (${meta.winPct.toFixed(1)}% win prob) vs ${meta.oppName} — tracked on Matchup Pulse`,
+        files: [file]
+      });
+      return;
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+  }
+
+  // Fallback modal for desktop browsers
+  document.getElementById("sharePreviewImg").src = dataUrl;
+  document.getElementById("shareDownloadLink").href = dataUrl;
+  document.getElementById("shareModal").classList.add("open");
+}
+
 function getFormatTag(scoringType) {
   if (!scoringType) return "";
   if (scoringType === "ROTO") return " • Roto";
@@ -347,8 +886,12 @@ function setChartVisibility(showCanvas) {
 }
 
 function clearDisplay(msg) {
+  currentSnapshotMeta = null;
   setChartVisibility(true);
   document.getElementById("catBreakdownCard").style.display = "none";
+  document.getElementById("swingCalloutCard").style.display = "none";
+  document.getElementById("myRosterStatus").style.display = "none";
+  document.getElementById("oppRosterStatus").style.display = "none";
   document.getElementById("heroProb").textContent = "--%";
   document.getElementById("heroProb").style.color = "var(--text-main)";
   const badge = document.getElementById("deltaBadge");
@@ -371,9 +914,13 @@ function clearDisplay(msg) {
 }
 
 function renderByeWeek(weekNum) {
+  currentSnapshotMeta = null;
   if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
   setChartVisibility(false);
   document.getElementById("catBreakdownCard").style.display = "none";
+  document.getElementById("swingCalloutCard").style.display = "none";
+  document.getElementById("myRosterStatus").style.display = "none";
+  document.getElementById("oppRosterStatus").style.display = "none";
 
   const heroEl = document.getElementById("heroProb");
   heroEl.textContent = "ON BYE";
@@ -717,7 +1264,7 @@ async function fetchLiveEspnSnapshot(team) {
   const snap = [];
   try {
     const season = getCurrentSeason(team.sport);
-    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${team.sport}/seasons/${season}/segments/0/leagues/${team.leagueId}?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings`;
+    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${team.sport}/seasons/${season}/segments/0/leagues/${team.leagueId}?view=mMatchupScore&view=mScoreboard&view=mSettings&view=mStandings&view=mRoster`;
     const res = await fetch(url);
     if (!res.ok) return snap;
     const data = await res.json();
@@ -823,32 +1370,33 @@ function renderWeek(weekNum) {
   else if (diff < -0.05) { badge.className = "delta-badge delta-down"; badge.textContent = `▼ ${diff.toFixed(1)}%`; }
   else { badge.className = "delta-badge delta-flat"; badge.textContent = "— 0.0%"; }
 
+  let myScoreText = "", oppScoreText = "", mySubText = "", oppSubText = "";
   if (isCat) {
     const ties = Math.max(0, Math.round((latest.my_proj - latest.my_live) * 2));
-    document.getElementById("myScore").textContent = `${Math.round(latest.my_live)} Cats`;
-    document.getElementById("oppScore").textContent = `${Math.round(latest.opp_live)} Cats`;
-    document.getElementById("myProj").textContent = `Tied: ${ties}`;
-    document.getElementById("oppProj").textContent = `Tied: ${ties}`;
+    myScoreText = `${Math.round(latest.my_live)} Cats`;
+    oppScoreText = `${Math.round(latest.opp_live)} Cats`;
+    mySubText = `Tied: ${ties}`;
+    oppSubText = `Tied: ${ties}`;
     document.getElementById("marginLabel").textContent = "Cat Lead";
     const catDiff = Math.round(latest.my_live - latest.opp_live);
     const marginEl = document.getElementById("projMargin");
     marginEl.textContent = (catDiff >= 0 ? "+" : "") + catDiff;
     marginEl.style.color = catDiff >= 0 ? "var(--green-text)" : "var(--red-text)";
   } else if (isSeasonStandings) {
-    document.getElementById("myScore").textContent = `${latest.my_live.toFixed(1)} pts`;
-    document.getElementById("oppScore").textContent = `${latest.opp_live.toFixed(1)} pts`;
-    document.getElementById("myProj").textContent = isRoto ? `Max: ${latest.my_proj.toFixed(0)}` : `Season Total`;
-    document.getElementById("oppProj").textContent = `Leader Pace`;
+    myScoreText = `${latest.my_live.toFixed(1)} pts`;
+    oppScoreText = `${latest.opp_live.toFixed(1)} pts`;
+    mySubText = isRoto ? `Max: ${latest.my_proj.toFixed(0)}` : `Season Total`;
+    oppSubText = `Leader Pace`;
     document.getElementById("marginLabel").textContent = isRoto ? "Roto Gap" : "Pts Gap";
     const rotoDiff = latest.my_live - latest.opp_live;
     const marginEl = document.getElementById("projMargin");
     marginEl.textContent = (rotoDiff >= 0 ? "+" : "") + rotoDiff.toFixed(1);
     marginEl.style.color = rotoDiff >= 0 ? "var(--green-text)" : "var(--red-text)";
   } else {
-    document.getElementById("myScore").textContent = latest.my_live.toFixed(2);
-    document.getElementById("oppScore").textContent = latest.opp_live.toFixed(2);
-    document.getElementById("myProj").textContent = `Proj: ${latest.my_proj.toFixed(1)}`;
-    document.getElementById("oppProj").textContent = `Proj: ${latest.opp_proj.toFixed(1)}`;
+    myScoreText = latest.my_live.toFixed(2);
+    oppScoreText = latest.opp_live.toFixed(2);
+    mySubText = `Proj: ${latest.my_proj.toFixed(1)}`;
+    oppSubText = `Proj: ${latest.opp_proj.toFixed(1)}`;
     document.getElementById("marginLabel").textContent = "Proj Margin";
     const margin = latest.my_proj - latest.opp_proj;
     const marginEl = document.getElementById("projMargin");
@@ -856,17 +1404,45 @@ function renderWeek(weekNum) {
     marginEl.style.color = margin >= 0 ? "var(--green-text)" : "var(--red-text)";
   }
 
+  document.getElementById("myScore").textContent = myScoreText;
+  document.getElementById("oppScore").textContent = oppScoreText;
+  document.getElementById("myProj").textContent = mySubText;
+  document.getElementById("oppProj").textContent = oppSubText;
   document.getElementById("probBar").style.width = `${Math.min(100, Math.max(0, latest.win_pct))}%`;
 
   const probs = rows.map(r => r.win_pct);
+  const peakPct = Math.max(...probs);
+  const lowPct = Math.min(...probs);
   document.getElementById("peakLabel").textContent = "Peak Win%";
   document.getElementById("lowLabel").textContent = "Low Win%";
-  document.getElementById("peakProb").textContent = Math.max(...probs).toFixed(1) + "%";
-  document.getElementById("lowProb").textContent = Math.min(...probs).toFixed(1) + "%";
+  document.getElementById("peakProb").textContent = peakPct.toFixed(1) + "%";
+  document.getElementById("lowProb").textContent = lowPct.toFixed(1) + "%";
 
+  const updatedText = `Updated ${formatLocalTimestamp(latest.timestamp)}`;
   document.getElementById("stepCount").textContent = `t = 1 to ${rows.length}`;
-  document.getElementById("lastUpdated").textContent = `Updated ${formatLocalTimestamp(latest.timestamp)}`;
+  document.getElementById("lastUpdated").textContent = updatedText;
 
+  // Save metadata for the Shareable Matchup Snapshot Card
+  currentSnapshotMeta = {
+    sportLabel: SPORT_LABELS[activeTeam.sport] || "Fantasy",
+    weekNum,
+    myName: activeTeam.name,
+    oppName: weekOpp,
+    myScoreText,
+    oppScoreText,
+    mySubText,
+    oppSubText,
+    winPct: latest.win_pct,
+    diff,
+    peakPct,
+    lowPct,
+    probs,
+    updatedText
+  };
+
+  // Update active/remaining players, biggest turning point, and category breakdown
+  updateRosterCounts(weekNum);
+  renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings);
   renderCategoryBreakdown(weekNum, weekOpp);
 
   const cs = getComputedStyle(document.documentElement);
