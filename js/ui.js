@@ -249,6 +249,8 @@ export function getFormatTag(scoringType) {
 function setChartVisibility(showCanvas) {
   document.getElementById("winChart").style.display = showCanvas ? "block" : "none";
   document.getElementById("byeEmptyState").style.display = showCanvas ? "none" : "flex";
+  const exportBtn = document.getElementById("desktopExportBtn");
+  if (exportBtn) exportBtn.style.visibility = showCanvas ? "visible" : "hidden";
 }
 
 export function clearDisplay(msg) {
