@@ -335,9 +335,9 @@ select.week-select {
 .icon-btn.spinning span { display: inline-block; animation: spin 0.65s linear infinite; }
 @keyframes spin { 100% { transform: rotate(360deg); } }
 
-/* Hide Share button on desktop/laptop pointers; show on touch/mobile */
+/* Hide Share button on desktop/laptop screens; show on phones */
 .mobile-only-share { display: none; }
-@media (hover: none) and (pointer: coarse) {
+@media (max-width: 768px) {
   .mobile-only-share { display: inline-flex; }
 }
 
