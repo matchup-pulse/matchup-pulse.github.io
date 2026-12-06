@@ -1,4 +1,4 @@
-const CACHE_NAME = "matchup-pulse-v10";
+const CACHE_NAME = "matchup-pulse-v11";
 const APP_SHELL = [
   "./",
   "./index.html",
