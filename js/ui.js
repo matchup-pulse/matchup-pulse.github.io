@@ -552,11 +552,10 @@ export function renderWeek(weekNum) {
   const ttBody = cs.getPropertyValue("--tooltip-body").trim();
   const pointFill = state.currentTheme === "light" ? "#0f172a" : "#f8fafc";
 
-// Compute dynamic point radii: 5.5px global extrema, 3.5px local extrema, 1px regular points
+  // Dynamic point radii: 5.5px global extrema, 3.5px local extrema, 1px standard points
   const pointRadii = probs.map((val, i) => {
     if (probs.length <= 2) return 4;
-    const isGlobalExtremum = (val === peakPct || val === lowPct);
-    if (isGlobalExtremum) return 5.5;
+    if (val === peakPct || val === lowPct) return 5.5;
 
     if (i > 0 && i < probs.length - 1) {
       const prevVal = probs[i - 1];
@@ -587,36 +586,6 @@ export function renderWeek(weekNum) {
         fill: { target: { value: 50 }, above: "rgba(16, 185, 129, 0.16)", below: "rgba(244, 63, 94, 0.16)" }
       }]
     },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      animation: false,
-      interaction: { mode: "index", intersect: false },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: ttBg, titleColor: ttTitle, bodyColor: ttBody,
-          borderColor: "rgba(148,163,184,0.2)", borderWidth: 1, padding: 10, displayColors: false,
-          callbacks: {
-            title: items => `t = ${items[0].label} • ${formatLocalTimestamp(rows[items[0].dataIndex].timestamp)}`,
-            label: item => {
-              const r = rows[item.dataIndex];
-              const scoreLine = isCat
-                ? `Cats: ${Math.round(r.my_live)} – ${Math.round(r.opp_live)}`
-                : isSeasonStandings
-                ? `Pts: ${r.my_live.toFixed(1)} (Leader: ${r.opp_live.toFixed(1)})`
-                : `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`;
-              return [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
-            }
-          }
-        }
-      },
-      scales: {
-        x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 11 } }, grid: { display: false } },
-        y: { min: 0, max: 100, ticks: { color: tickColor, stepSize: 25, font: { size: 11 }, callback: v => v + "%" }, grid: { color: gridColor } }
-      }
-    },
-    plugins: [fiftyLinePlugin]
-  });
     options: {
       responsive: true, maintainAspectRatio: false,
       animation: false,
