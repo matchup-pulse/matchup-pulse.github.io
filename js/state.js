@@ -15,6 +15,13 @@ export const SPORT_ICONS = {
   fhl: "🏒"
 };
 
+export const SCOREBOARD_ENDPOINTS = {
+  ffl: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
+  fba: "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+  flb: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard",
+  fhl: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard"
+};
+
 export const ESPN_STAT_LABELS = {
   fba: {
     0: "PTS", 1: "BLK", 2: "STL", 3: "AST", 4: "OREB", 5: "DREB", 6: "REB",
