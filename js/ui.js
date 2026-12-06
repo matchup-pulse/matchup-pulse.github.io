@@ -3,7 +3,9 @@ import {
   SPORT_ICONS,
   ESPN_STAT_LABELS,
   state,
+  parseUtcTimestamp,
   formatLocalTimestamp,
+  formatAxisTimestamp,
   persistUpdatedTeam
 } from "./state.js";
 import { updateRosterCounts, renderBiggestSwing } from "./analytics.js";
@@ -275,7 +277,7 @@ export function clearDisplay(msg) {
   document.getElementById("lowProb").textContent = "--%";
   document.getElementById("projMargin").textContent = "--";
   document.getElementById("projMargin").style.color = "var(--text-main)";
-  document.getElementById("stepCount").textContent = "t = 0";
+  document.getElementById("stepCount").textContent = "No snapshots yet";
   document.getElementById("weekSelect").style.display = "none";
   document.getElementById("lastUpdated").textContent = msg || "Add a team to start tracking.";
   if (state.chartInstance) { state.chartInstance.destroy(); state.chartInstance = null; }
@@ -520,7 +522,11 @@ export function renderWeek(weekNum) {
   document.getElementById("lowProb").textContent = lowPct.toFixed(1) + "%";
 
   const updatedText = `Updated ${formatLocalTimestamp(latest.timestamp)}`;
-  document.getElementById("stepCount").textContent = `t = 1 to ${rows.length}`;
+  const firstTimeLabel = formatAxisTimestamp(rows[0].timestamp);
+  const lastTimeLabel = formatAxisTimestamp(latest.timestamp);
+  document.getElementById("stepCount").textContent = rows.length > 1
+    ? `${firstTimeLabel} – ${lastTimeLabel}`
+    : lastTimeLabel;
   document.getElementById("lastUpdated").textContent = updatedText;
 
   state.currentSnapshotMeta = {
@@ -544,7 +550,7 @@ export function renderWeek(weekNum) {
   renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings);
   renderCategoryBreakdown(weekNum, weekOpp);
 
- // Compress long flat stretches (keep start & end of runs where win_pct & scores barely move)
+  // Compress long flat stretches (keep start & end of runs where win_pct & scores barely move)
   const displayPoints = [];
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
@@ -558,7 +564,6 @@ export function renderWeek(weekNum) {
     const flatBefore = Math.abs(r.win_pct - prevR.win_pct) < 0.2 && r.my_live === prevR.my_live && r.opp_live === prevR.opp_live;
     const flatAfter = Math.abs(nextR.win_pct - r.win_pct) < 0.2 && nextR.my_live === r.my_live && nextR.opp_live === r.opp_live;
 
-    // Skip interior points of a flat plateau; keep only the first and last point of the plateau
     if (flatBefore && flatAfter) continue;
 
     const lastKept = displayPoints[displayPoints.length - 1];
@@ -574,7 +579,7 @@ export function renderWeek(weekNum) {
   const firstPeakIdx = displayProbs.indexOf(peakPct);
   const firstLowIdx = displayProbs.indexOf(lowPct);
 
-  // Dynamic point radii: 6px global extrema, 4.5px local extrema, 0px regular points
+  // Dynamic point radii: 6px global extrema (first occurrence), 4.5px local extrema, 0px regular points
   const pointRadii = displayProbs.map((val, i) => {
     if (displayProbs.length <= 2) return 4.5;
     if (i === firstPeakIdx || i === firstLowIdx) return 6;
@@ -597,12 +602,18 @@ export function renderWeek(weekNum) {
   const ttBody = cs.getPropertyValue("--tooltip-body").trim();
   const pointFill = state.currentTheme === "light" ? "#0f172a" : "#f8fafc";
 
+  const firstDate = parseUtcTimestamp(displayPoints[0]?.row.timestamp);
+  const lastDate = parseUtcTimestamp(displayPoints[displayPoints.length - 1]?.row.timestamp);
+  const sameDayOnly = Boolean(
+    firstDate && lastDate && firstDate.toDateString() === lastDate.toDateString()
+  );
+
   if (state.chartInstance) state.chartInstance.destroy();
   const ctx = document.getElementById("winChart").getContext("2d");
   state.chartInstance = new Chart(ctx, {
     type: "line",
     data: {
-      labels: displayPoints.map(p => p.origStep),
+      labels: displayPoints.map(p => formatAxisTimestamp(p.row.timestamp, sameDayOnly)),
       datasets: [{
         data: displayProbs, borderWidth: 3, tension: 0.3,
         pointRadius: pointRadii,
@@ -632,10 +643,12 @@ export function renderWeek(weekNum) {
           callbacks: {
             title: items => {
               const pt = displayPoints[items[0].dataIndex];
-              const stepStr = pt.compressedFrom
-                ? `t = ${pt.compressedFrom} → ${pt.origStep}`
-                : `t = ${pt.origStep}`;
-              return `${stepStr} • ${formatLocalTimestamp(pt.row.timestamp)}`;
+              if (pt.compressedFrom) {
+                const startRow = rows[pt.compressedFrom - 1];
+                const startTime = startRow ? formatLocalTimestamp(startRow.timestamp) : "";
+                return `${startTime} → ${formatLocalTimestamp(pt.row.timestamp)}`;
+              }
+              return formatLocalTimestamp(pt.row.timestamp);
             },
             label: item => {
               const pt = displayPoints[item.dataIndex];
@@ -647,7 +660,7 @@ export function renderWeek(weekNum) {
                 : `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`;
               const lines = [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
               if (pt.compressedFrom) {
-                lines.push(`(Compressed ${pt.origStep - pt.compressedFrom - 1} flat snapshots)`);
+                lines.push(`(Compressed ${pt.origStep - pt.compressedFrom - 1} quiet intervals)`);
               }
               return lines;
             }
@@ -655,12 +668,21 @@ export function renderWeek(weekNum) {
         }
       },
       scales: {
-        x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 11 } }, grid: { display: false } },
+        x: {
+          ticks: {
+            color: tickColor,
+            maxTicksLimit: 6,
+            maxRotation: 0,
+            font: { size: 10 }
+          },
+          grid: { display: false }
+        },
         y: { min: 0, max: 100, ticks: { color: tickColor, stepSize: 25, font: { size: 11 }, callback: v => v + "%" }, grid: { color: gridColor } }
       }
     },
     plugins: [fiftyLinePlugin]
   });
+}
 
 /* Add / Edit Modal Controls */
 export function resetModalForm() {
