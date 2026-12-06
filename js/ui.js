@@ -527,28 +527,7 @@ export function renderWeek(weekNum) {
   document.getElementById("stepCount").textContent = rows.length > 1
     ? `${firstTimeLabel} – ${lastTimeLabel}`
     : lastTimeLabel;
-  document.getElementById("lastUpdated").textContent = updatedText;
-
-  state.currentSnapshotMeta = {
-    sportLabel: SPORT_LABELS[state.activeTeam.sport] || "Fantasy",
-    weekNum,
-    myName: state.activeTeam.name,
-    oppName: weekOpp,
-    myScoreText,
-    oppScoreText,
-    mySubText,
-    oppSubText,
-    winPct: latest.win_pct,
-    diff,
-    peakPct,
-    lowPct,
-    probs,
-    updatedText
-  };
-
-  updateRosterCounts(weekNum);
-  renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings);
-  renderCategoryBreakdown(weekNum, weekOpp);
+document.getElementById("lastUpdated").textContent = updatedText;
 
   // Compress long flat stretches (keep start & end of runs where win_pct & scores barely move)
   const displayPoints = [];
@@ -574,6 +553,28 @@ export function renderWeek(weekNum) {
       compressedFrom: skippedCount > 0 ? lastKept.origStep : null
     });
   }
+
+  state.currentSnapshotMeta = {
+    sportLabel: SPORT_LABELS[state.activeTeam.sport] || "Fantasy",
+    weekNum,
+    myName: state.activeTeam.name,
+    oppName: weekOpp,
+    myScoreText,
+    oppScoreText,
+    mySubText,
+    oppSubText,
+    winPct: latest.win_pct,
+    diff,
+    peakPct,
+    lowPct,
+    probs,
+    displayPoints,
+    updatedText
+  };
+
+  updateRosterCounts(weekNum);
+  renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings);
+  renderCategoryBreakdown(weekNum, weekOpp);
 
   const displayProbs = displayPoints.map(p => p.row.win_pct);
   const firstPeakIdx = displayProbs.indexOf(peakPct);
