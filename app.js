@@ -802,7 +802,7 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
 
 async function shareMatchupCard() {
   if (!activeTeam || !currentSnapshotMeta) {
-    alert("Open an active matchup first to generate a snapshot card.");
+    alert("Wait a moment for your matchup data to finish loading first.");
     return;
   }
 
@@ -951,6 +951,68 @@ async function shareMatchupCard() {
     ctx.fillStyle = "#f8fafc";
     ctx.fill();
   }
+
+  const swingEl = document.getElementById("swingCalloutCard");
+  if (swingEl && swingEl.style.display !== "none") {
+    const sDelta = document.getElementById("swingDelta").textContent;
+    const sCause = document.getElementById("swingCause").textContent;
+    drawRoundedRect(ctx, 76, 1048, W - 152, 92, 20);
+    ctx.fillStyle = "rgba(56, 189, 248, 0.1)";
+    ctx.fill();
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = "800 20px Inter, -apple-system, sans-serif";
+    ctx.fillText(`⚡ BIGGEST SWING (${sDelta})`, 104, 1084);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "600 22px Inter, -apple-system, sans-serif";
+    const trimmedCause = sCause.length > 64 ? sCause.slice(0, 61) + "..." : sCause;
+    ctx.fillText(trimmedCause, 104, 1118);
+  }
+
+  const footerY = 1235;
+  drawRoundedRect(ctx, 76, footerY - 36, 52, 52, 14);
+  ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = "30px serif";
+  ctx.fillText("📈", 87, footerY);
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "800 28px Inter, -apple-system, sans-serif";
+  ctx.fillText("Matchup Pulse", 144, footerY - 8);
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "600 20px Inter, -apple-system, sans-serif";
+  ctx.fillText("matchup-pulse.github.io", 144, footerY + 18);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "600 20px Inter, -apple-system, sans-serif";
+  ctx.fillText(meta.updatedText, W - 76, footerY + 4);
+  ctx.textAlign = "left";
+
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  if (blob) {
+    const file = new File([blob], "matchup-pulse.png", { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          title: `${meta.myName} vs ${meta.oppName} • Matchup Pulse`,
+          text: `${meta.myName} (${meta.winPct.toFixed(1)}% win prob) vs ${meta.oppName} — tracked on Matchup Pulse`,
+          files: [file]
+        });
+        return;
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+      }
+    }
+  }
+
+  const dataUrl = canvas.toDataURL("image/png");
+  document.getElementById("sharePreviewImg").src = dataUrl;
+  document.getElementById("shareDownloadLink").href = dataUrl;
+  document.getElementById("shareModal").classList.add("open");
+}
 
   const swingEl = document.getElementById("swingCalloutCard");
   if (swingEl && swingEl.style.display !== "none") {
