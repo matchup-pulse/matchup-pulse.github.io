@@ -154,7 +154,10 @@
       <div class="chart-card">
         <div class="chart-header">
           <span class="chart-title">Momentum Timeline</span>
-          <span class="chart-sub" id="stepCount">t = 0</span>
+          <div class="chart-header-right">
+            <button class="chart-export-btn desktop-only-export" id="desktopExportBtn" onclick="shareMatchupCard()" title="Download 1080×1350 Matchup Snapshot PNG">📸 Save PNG</button>
+            <span class="chart-sub" id="stepCount">t = 0</span>
+          </div>
         </div>
         <div class="chart-wrapper">
           <canvas id="winChart"></canvas>
