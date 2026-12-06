@@ -142,32 +142,60 @@ export async function shareMatchupCard() {
   ctx.fillText("50%", cBoxX + 26, midY + 7);
   ctx.fillText("0%", cBoxX + 36, pY + pH);
 
-  const pts = meta.probs;
-  if (pts.length > 0) {
-    const coords = pts.map((val, idx) => ({
-      x: pts.length === 1 ? pX + pW / 2 : pX + (idx / (pts.length - 1)) * pW,
-      y: pY + ((100 - val) / 100) * pH,
-      val
+  // Use compressed displayPoints when available so snapshot matches UI timeline
+  const series = (meta.displayPoints && meta.displayPoints.length > 0)
+    ? meta.displayPoints.map(p => ({ val: p.row.win_pct, compressed: Boolean(p.compressedFrom) }))
+    : meta.probs.map(val => ({ val, compressed: false }));
+
+  if (series.length > 0) {
+    const coords = series.map((pt, idx) => ({
+      x: series.length === 1 ? pX + pW / 2 : pX + (idx / (series.length - 1)) * pW,
+      y: pY + ((100 - pt.val) / 100) * pH,
+      val: pt.val,
+      compressed: pt.compressed
     }));
 
     if (coords.length > 1) {
       for (let i = 1; i < coords.length; i++) {
         const p0 = coords[i - 1], p1 = coords[i];
+        ctx.save();
         ctx.beginPath();
         ctx.lineWidth = 6;
         ctx.lineCap = "round";
+        if (p1.compressed) {
+          ctx.setLineDash([10, 10]);
+        }
         ctx.strokeStyle = (p0.val >= 50 && p1.val >= 50) ? "#10b981" :
                           (p0.val < 50 && p1.val < 50) ? "#f43f5e" : "#38bdf8";
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
         ctx.stroke();
+        ctx.restore();
       }
     }
-    const lastPt = coords[coords.length - 1];
-    ctx.beginPath();
-    ctx.arc(lastPt.x, lastPt.y, 10, 0, Math.PI * 2);
-    ctx.fillStyle = "#f8fafc";
-    ctx.fill();
+
+    // Highlight first global peak & global low dots, plus live endpoint
+    const vals = coords.map(c => c.val);
+    const firstPeakIdx = vals.indexOf(meta.peakPct);
+    const firstLowIdx = vals.indexOf(meta.lowPct);
+
+    coords.forEach((pt, idx) => {
+      const isPeak = idx === firstPeakIdx;
+      const isLow = idx === firstLowIdx;
+      const isLast = idx === coords.length - 1;
+      if (!isPeak && !isLow && !isLast) return;
+
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isPeak || isLow ? 11 : 9, 0, Math.PI * 2);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fill();
+
+      if (isPeak || isLow) {
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = isPeak ? "#10b981" : "#f43f5e";
+        ctx.stroke();
+      }
+    });
   }
 
   const swingEl = document.getElementById("swingCalloutCard");
