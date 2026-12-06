@@ -544,6 +544,51 @@ export function renderWeek(weekNum) {
   renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings);
   renderCategoryBreakdown(weekNum, weekOpp);
 
+ // Compress long flat stretches (keep start & end of runs where win_pct & scores barely move)
+  const displayPoints = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const origStep = i + 1;
+    if (i === 0 || i === rows.length - 1) {
+      displayPoints.push({ row: r, origStep, compressedFrom: null });
+      continue;
+    }
+    const prevR = rows[i - 1];
+    const nextR = rows[i + 1];
+    const flatBefore = Math.abs(r.win_pct - prevR.win_pct) < 0.2 && r.my_live === prevR.my_live && r.opp_live === prevR.opp_live;
+    const flatAfter = Math.abs(nextR.win_pct - r.win_pct) < 0.2 && nextR.my_live === r.my_live && nextR.opp_live === r.opp_live;
+
+    // Skip interior points of a flat plateau; keep only the first and last point of the plateau
+    if (flatBefore && flatAfter) continue;
+
+    const lastKept = displayPoints[displayPoints.length - 1];
+    const skippedCount = lastKept ? (origStep - lastKept.origStep - 1) : 0;
+    displayPoints.push({
+      row: r,
+      origStep,
+      compressedFrom: skippedCount > 0 ? lastKept.origStep : null
+    });
+  }
+
+  const displayProbs = displayPoints.map(p => p.row.win_pct);
+  const firstPeakIdx = displayProbs.indexOf(peakPct);
+  const firstLowIdx = displayProbs.indexOf(lowPct);
+
+  // Dynamic point radii: 6px global extrema, 4.5px local extrema, 0px regular points
+  const pointRadii = displayProbs.map((val, i) => {
+    if (displayProbs.length <= 2) return 4.5;
+    if (i === firstPeakIdx || i === firstLowIdx) return 6;
+
+    if (i > 0 && i < displayProbs.length - 1) {
+      const prevVal = displayProbs[i - 1];
+      const nextVal = displayProbs[i + 1];
+      const isLocalPeak = val > prevVal && val >= nextVal && (val - Math.min(prevVal, nextVal) >= 1.5);
+      const isLocalValley = val < prevVal && val <= nextVal && (Math.max(prevVal, nextVal) - val >= 1.5);
+      if (isLocalPeak || isLocalValley) return 4.5;
+    }
+    return 0;
+  });
+
   const cs = getComputedStyle(document.documentElement);
   const gridColor = cs.getPropertyValue("--chart-grid").trim();
   const tickColor = cs.getPropertyValue("--chart-tick").trim();
@@ -552,39 +597,25 @@ export function renderWeek(weekNum) {
   const ttBody = cs.getPropertyValue("--tooltip-body").trim();
   const pointFill = state.currentTheme === "light" ? "#0f172a" : "#f8fafc";
 
-// Dynamic point radii: 6px global extrema (first occurrence), 4.5px local extrema, 0px regular points (still hoverable!)
-  const firstPeakIdx = probs.indexOf(peakPct);
-  const firstLowIdx = probs.indexOf(lowPct);
-
-  const pointRadii = probs.map((val, i) => {
-    if (probs.length <= 2) return 4.5;
-    if (i === firstPeakIdx || i === firstLowIdx) return 6;
-
-    if (i > 0 && i < probs.length - 1) {
-      const prevVal = probs[i - 1];
-      const nextVal = probs[i + 1];
-      const isLocalPeak = val > prevVal && val >= nextVal && (val - Math.min(prevVal, nextVal) >= 1.5);
-      const isLocalValley = val < prevVal && val <= nextVal && (Math.max(prevVal, nextVal) - val >= 1.5);
-      if (isLocalPeak || isLocalValley) return 4.5;
-    }
-    return 0;
-  });
-
   if (state.chartInstance) state.chartInstance.destroy();
   const ctx = document.getElementById("winChart").getContext("2d");
   state.chartInstance = new Chart(ctx, {
     type: "line",
     data: {
-      labels: rows.map((_, i) => i + 1),
+      labels: displayPoints.map(p => p.origStep),
       datasets: [{
-        data: probs, borderWidth: 3, tension: 0.3,
+        data: displayProbs, borderWidth: 3, tension: 0.3,
         pointRadius: pointRadii,
         pointHoverRadius: 6,
         pointHitRadius: 10,
         pointBackgroundColor: pointFill,
         segment: {
           borderColor: c => (c.p0.parsed.y >= 50 && c.p1.parsed.y >= 50) ? "#10b981" :
-                            (c.p0.parsed.y < 50 && c.p1.parsed.y < 50) ? "#f43f5e" : "#38bdf8"
+                            (c.p0.parsed.y < 50 && c.p1.parsed.y < 50) ? "#f43f5e" : "#38bdf8",
+          borderDash: c => {
+            const targetPt = displayPoints[c.p1DataIndex];
+            return targetPt?.compressedFrom ? [4, 4] : undefined;
+          }
         },
         fill: { target: { value: 50 }, above: "rgba(16, 185, 129, 0.16)", below: "rgba(244, 63, 94, 0.16)" }
       }]
@@ -599,15 +630,26 @@ export function renderWeek(weekNum) {
           backgroundColor: ttBg, titleColor: ttTitle, bodyColor: ttBody,
           borderColor: "rgba(148,163,184,0.2)", borderWidth: 1, padding: 10, displayColors: false,
           callbacks: {
-            title: items => `t = ${items[0].label} • ${formatLocalTimestamp(rows[items[0].dataIndex].timestamp)}`,
+            title: items => {
+              const pt = displayPoints[items[0].dataIndex];
+              const stepStr = pt.compressedFrom
+                ? `t = ${pt.compressedFrom} → ${pt.origStep}`
+                : `t = ${pt.origStep}`;
+              return `${stepStr} • ${formatLocalTimestamp(pt.row.timestamp)}`;
+            },
             label: item => {
-              const r = rows[item.dataIndex];
+              const pt = displayPoints[item.dataIndex];
+              const r = pt.row;
               const scoreLine = isCat
                 ? `Cats: ${Math.round(r.my_live)} – ${Math.round(r.opp_live)}`
                 : isSeasonStandings
                 ? `Pts: ${r.my_live.toFixed(1)} (Leader: ${r.opp_live.toFixed(1)})`
                 : `Score: ${r.my_live.toFixed(1)} – ${r.opp_live.toFixed(1)}`;
-              return [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
+              const lines = [`Win Prob: ${r.win_pct.toFixed(1)}%`, scoreLine];
+              if (pt.compressedFrom) {
+                lines.push(`(Compressed ${pt.origStep - pt.compressedFrom - 1} flat snapshots)`);
+              }
+              return lines;
             }
           }
         }
@@ -619,7 +661,6 @@ export function renderWeek(weekNum) {
     },
     plugins: [fiftyLinePlugin]
   });
-}
 
 /* Add / Edit Modal Controls */
 export function resetModalForm() {
