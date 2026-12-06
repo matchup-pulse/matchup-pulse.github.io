@@ -89,3 +89,49 @@ select.week-select {
   border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px;
   height: 34px; padding: 0 11px; font-size: 0.78rem; font-weight: 800; cursor: pointer;
 }
+
+/* Changelog Badge & Open-Source Methodology Box */
+.about-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.about-header-row h2 {
+  margin: 0;
+}
+.version-badge {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--green-glow);
+  color: var(--green-text);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.changelog-list li {
+  margin-bottom: 5px;
+}
+.opensource-box {
+  margin: 10px 0 12px;
+}
+.opensource-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.opensource-link:hover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.1);
+}
