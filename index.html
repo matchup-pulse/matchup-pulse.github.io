@@ -650,7 +650,6 @@
         let oppName = null;
         const oppByWeek = {};
         const byeWeeks = [];
-        // Use currentMatchupPeriod (not scoringPeriodId, which is daily in NBA/NHL/MLB)
         const wk = getActiveMatchupPeriod(data);
 
         if (scoringType === "ROTO" || scoringType === "SEASON_POINTS" || scoringType === "POINTS") {
@@ -895,6 +894,7 @@
           saved.push({
             id: sharedId,
             name,
+            customName: false,
             sport,
             leagueId,
             teamId,
@@ -1028,9 +1028,9 @@
           if (!names) return;
           let changed = false;
           if (names.myName && !activeTeam.customName && activeTeam.name !== names.myName) {
-  activeTeam.name = names.myName;
-  changed = true;
-}
+            activeTeam.name = names.myName;
+            changed = true;
+          }
           if (names.oppName !== undefined && activeTeam.oppName !== names.oppName) {
             activeTeam.oppName = names.oppName;
             changed = true;
@@ -1086,7 +1086,6 @@
         if (!res.ok) return snap;
         const data = await res.json();
         leagueScheduleCache = { sport: team.sport, leagueId: String(team.leagueId), data };
-        // Always use currentMatchupPeriod for H2H schedules
         const wk = getActiveMatchupPeriod(data);
         const scoringSettings = data.settings?.scoringSettings || {};
         const scoringType = scoringSettings.scoringType || "H2H_POINTS";
@@ -1155,7 +1154,6 @@
       const isByeWeek = !isSeasonStandings
         && (activeTeam?.oppByWeek?.[weekNum] === "ON BYE" || (activeTeam?.isBye && Number(activeTeam?.currentWeek) === weekNum));
 
-      // Always render the Bye screen if this matchup week is a bye week (even if an older CSV row existed)
       if (isByeWeek) {
         renderByeWeek(weekNum);
         return;
@@ -1371,16 +1369,14 @@
     }
 
     async function saveNewTeam() {
-      let name = document.getElementById("inName").value.trim();
+      const rawInputName = document.getElementById("inName").value.trim();
+      const hasCustomName = Boolean(rawInputName);
+      let name = rawInputName;
       const sport = document.getElementById("inSport").value;
       const leagueId = document.getElementById("inLeague").value.trim();
       const teamId = Number(document.getElementById("inTeam").value);
       if (!leagueId || !teamId) return alert("Please enter both League ID and Team ID (or paste your ESPN URL above).");
 
-      let rawInputName = document.getElementById("inName").value.trim();
-      const hasCustomName = Boolean(rawInputName);
-      let name = rawInputName;
-      
       let oppName = null;
       let oppByWeek = {};
       let currentWeek = null;
@@ -1399,10 +1395,10 @@
 
       const season = getCurrentSeason(sport);
       const newTeam = {
-  id: `${sport}_${leagueId}_${teamId}`,
-  name, customName: hasCustomName, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
-  csvFile: `logs/${season}_${sport}_${leagueId}_${teamId}.csv`
-};
+        id: `${sport}_${leagueId}_${teamId}`,
+        name, customName: hasCustomName, oppName, oppByWeek, currentWeek, isBye, scoringType, sport, leagueId, teamId,
+        csvFile: `logs/${season}_${sport}_${leagueId}_${teamId}.csv`
+      };
       const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== newTeam.id);
       saved.push(newTeam);
       localStorage.setItem("mp_user_teams", JSON.stringify(saved));
