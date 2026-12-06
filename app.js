@@ -12,6 +12,12 @@ const SPORT_LABELS = {
   fhl: "🏒 Fantasy Hockey",
   flb: "⚾ Fantasy Baseball"
 };
+const SPORT_ICONS = {
+  ffl: "🏈",
+  fba: "🏀",
+  fhl: "🏒",
+  flb: "⚾"
+};
 
 const ESPN_STAT_LABELS = {
   fba: {
@@ -66,6 +72,7 @@ function formatLocalTimestamp(rawTs) {
 
 let teams = [];
 let activeTeam = null;
+let currentView = "home"; // "home" | "team"
 let editingTeamId = null;
 let allRows = [];
 let leagueScheduleCache = null;
@@ -76,12 +83,15 @@ let currentTheme = localStorage.getItem("mp_theme") || "dark";
 function applyTheme(theme) {
   currentTheme = theme;
   document.documentElement.setAttribute("data-theme", theme);
+  const icon = theme === "light" ? "🌙" : "☀️";
   const btn = document.getElementById("themeToggleBtn");
-  if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
+  const homeBtn = document.getElementById("homeThemeBtn");
+  if (btn) btn.textContent = icon;
+  if (homeBtn) homeBtn.textContent = icon;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#f1f5f9" : "#090d16");
   const wSel = document.getElementById("weekSelect");
-  if (wSel && wSel.value && (allRows.length > 0 || activeTeam?.isBye)) {
+  if (currentView === "team" && wSel && wSel.value && (allRows.length > 0 || activeTeam?.isBye)) {
     renderWeek(Number(wSel.value));
   }
 }
@@ -90,6 +100,116 @@ function toggleTheme() {
   const next = currentTheme === "dark" ? "light" : "dark";
   localStorage.setItem("mp_theme", next);
   applyTheme(next);
+}
+
+/* View Navigation: Home <-> Team */
+function goHome() {
+  currentView = "home";
+  document.getElementById("homeView").style.display = "block";
+  document.getElementById("teamView").style.display = "none";
+  renderHomeScreen();
+  refreshHomeSummary();
+}
+
+function openTeam(teamId) {
+  const found = teams.find(t => t.id === teamId) || teams[0];
+  if (!found) {
+    openModal();
+    return;
+  }
+  activeTeam = found;
+  localStorage.setItem("mp_active_team", activeTeam.id);
+  currentView = "team";
+  document.getElementById("homeView").style.display = "none";
+  document.getElementById("teamView").style.display = "block";
+  renderTeamDropdown();
+  loadActiveTeamData();
+}
+
+function renderHomeScreen() {
+  const listEl = document.getElementById("homeTeamsList");
+  if (!teams.length) {
+    listEl.innerHTML = `
+      <div class="home-empty-card">
+        No fantasy teams added yet.<br/>Tap <strong>+ Add Team</strong> below to connect your ESPN league.
+      </div>
+    `;
+    document.getElementById("homeLastUpdated").textContent = "Add a team to get started";
+    return;
+  }
+
+  listEl.innerHTML = teams.map(t => {
+    const icon = SPORT_ICONS[t.sport] || "🏆";
+    const isSeasonStandings = ["ROTO", "SEASON_POINTS", "POINTS"].includes(t.scoringType);
+    let badgeText = "--%";
+    let badgeClass = "home-win-flat";
+
+    if (t.isBye && !isSeasonStandings) {
+      badgeText = "BYE";
+      badgeClass = "home-win-bye";
+    } else if (typeof t.lastWinPct === "number" && !isNaN(t.lastWinPct)) {
+      badgeText = `${t.lastWinPct.toFixed(1)}%`;
+      badgeClass = t.lastWinPct >= 50 ? "home-win-up" : "home-win-down";
+    }
+
+    const oppText = t.isBye && !isSeasonStandings
+      ? `Wk ${t.currentWeek || ""} • On Bye`
+      : (t.oppName ? `vs ${t.oppName}` : `${t.sport.toUpperCase()} • League #${t.leagueId}`);
+
+    return `
+      <button class="home-team-btn" onclick="openTeam('${t.id}')">
+        <div class="home-team-left">
+          <div class="home-sport-badge">${icon}</div>
+          <div class="home-team-info">
+            <div class="home-team-name">${t.name}</div>
+            <div class="home-team-meta">${oppText}</div>
+          </div>
+        </div>
+        <div class="home-team-right">
+          <span class="home-win-pill ${badgeClass}">${badgeText}</span>
+          <span class="home-chevron">›</span>
+        </div>
+      </button>
+    `;
+  }).join("");
+}
+
+async function refreshHomeSummary() {
+  if (!teams.length) return;
+  document.getElementById("homeLastUpdated").textContent = "Syncing live win percentages...";
+
+  await Promise.all(teams.map(async t => {
+    try {
+      const names = await lookupRealEspnNames(t.sport, t.leagueId, t.teamId);
+      if (names) {
+        if (names.myName && !t.customName && t.name !== names.myName) t.name = names.myName;
+        if (names.oppName !== undefined) t.oppName = names.oppName;
+        if (names.oppByWeek) t.oppByWeek = names.oppByWeek;
+        if (names.currentWeek != null) t.currentWeek = names.currentWeek;
+        t.isBye = Boolean(names.isBye);
+        if (names.scoringType) t.scoringType = names.scoringType;
+      }
+
+      if (!t.isBye) {
+        const snap = await fetchLiveEspnSnapshot(t);
+        if (snap.length > 0 && typeof snap[0].win_pct === "number") {
+          t.lastWinPct = snap[0].win_pct;
+        } else {
+          const rows = await fetchCsvRowsForTeam(t);
+          if (rows.length > 0) {
+            t.lastWinPct = rows[rows.length - 1].win_pct;
+          }
+        }
+      }
+      persistUpdatedTeam(t);
+    } catch (e) {}
+  }));
+
+  if (currentView === "home") {
+    renderHomeScreen();
+    const nowTime = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    document.getElementById("homeLastUpdated").textContent = `Updated Today ${nowTime}`;
+  }
 }
 
 const fiftyLinePlugin = {
@@ -400,6 +520,7 @@ function renderCategoryBreakdown(weekNum, weekOpp) {
 function loadTeamsFromStorage() {
   const params = new URLSearchParams(window.location.search);
   let saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]");
+  let openedFromShareLink = false;
 
   if (params.get("league") && params.get("team")) {
     const sport = params.get("sport") || "ffl";
@@ -420,12 +541,18 @@ function loadTeamsFromStorage() {
       localStorage.setItem("mp_user_teams", JSON.stringify(saved));
     }
     localStorage.setItem("mp_active_team", sharedId);
+    openedFromShareLink = true;
   }
 
   teams = saved;
   const lastId = localStorage.getItem("mp_active_team");
   activeTeam = teams.find(t => t.id === lastId) || teams[0] || null;
-  renderTeamDropdown();
+
+  if (openedFromShareLink && activeTeam) {
+    openTeam(activeTeam.id);
+  } else {
+    goHome();
+  }
 }
 
 function persistUpdatedTeam(updated) {
@@ -439,19 +566,11 @@ function persistUpdatedTeam(updated) {
 
 function renderTeamDropdown() {
   const sel = document.getElementById("teamSelect");
-  const emptyTitle = document.getElementById("emptyAppTitle");
   if (!activeTeam) {
-    emptyTitle.style.display = "inline-block";
-    document.getElementById("myLabel").textContent = "My Team";
-    document.getElementById("oppLabel").textContent = "Opponent";
-    sel.style.display = "none";
-    clearDisplay("Tap + Team in the top right to add your ESPN league.");
-    openModal();
+    goHome();
     return;
   }
 
-  emptyTitle.style.display = "none";
-  sel.style.display = "block";
   document.getElementById("myLabel").textContent = activeTeam.name;
   const selectedWeek = Number(document.getElementById("weekSelect").value);
   const isSeasonStandings = ["ROTO", "SEASON_POINTS", "POINTS"].includes(activeTeam.scoringType);
@@ -682,6 +801,11 @@ function renderWeek(weekNum) {
   const prev = rows.length > 1 ? rows[rows.length - 2] : latest;
   const diff = latest.win_pct - prev.win_pct;
 
+  if (activeTeam && typeof latest.win_pct === "number") {
+    activeTeam.lastWinPct = latest.win_pct;
+    persistUpdatedTeam(activeTeam);
+  }
+
   const isCat = activeTeam?.scoringType?.includes("CATEGORY");
   const isRoto = activeTeam?.scoringType === "ROTO";
 
@@ -801,8 +925,16 @@ function renderWeek(weekNum) {
   });
 }
 
-/* Manual Refresh Button */
+/* Manual Refresh Button (works on both Home Screen & Team View) */
 function refreshNow() {
+  if (currentView === "home") {
+    const btn = document.getElementById("homeRefreshBtn");
+    if (btn) btn.classList.add("spinning");
+    refreshHomeSummary().finally(() => {
+      if (btn) setTimeout(() => btn.classList.remove("spinning"), 450);
+    });
+    return;
+  }
   if (!activeTeam) return;
   const btn = document.getElementById("refreshNowBtn");
   btn.classList.add("spinning");
@@ -843,7 +975,8 @@ function refreshNow() {
     container.style.transform = "";
     if (dy > 95 && window.scrollY === 0) {
       ptr.textContent = "⟳ Refreshing...";
-      loadActiveTeamData(true).finally(() => {
+      const task = currentView === "home" ? refreshHomeSummary() : loadActiveTeamData(true);
+      task.finally(() => {
         setTimeout(() => ptr.classList.remove("visible"), 500);
       });
     } else {
@@ -978,24 +1111,29 @@ async function saveNewTeam() {
   }).catch(() => {});
 
   closeModal();
-  loadTeamsFromStorage();
-  loadActiveTeamData();
+  teams = saved;
+  openTeam(updatedTeam.id);
 }
 
 function deleteTeam(id) {
   const saved = JSON.parse(localStorage.getItem("mp_user_teams") || "[]").filter(t => t.id !== id);
   localStorage.setItem("mp_user_teams", JSON.stringify(saved));
+  teams = saved;
   if (localStorage.getItem("mp_active_team") === id) {
     localStorage.removeItem("mp_active_team");
   }
   if (editingTeamId === id) {
     resetModalForm();
   }
-  loadTeamsFromStorage();
   renderSavedList();
-  loadActiveTeamData();
+  if (currentView === "home") {
+    renderHomeScreen();
+  } else if (!teams.length) {
+    goHome();
+  } else if (activeTeam?.id === id) {
+    openTeam(teams[0].id);
+  }
 }
 
 applyTheme(currentTheme);
 loadTeamsFromStorage();
-loadActiveTeamData();
