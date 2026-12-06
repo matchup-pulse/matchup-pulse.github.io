@@ -335,7 +335,7 @@ select.week-select {
 .icon-btn.spinning span { display: inline-block; animation: spin 0.65s linear infinite; }
 @keyframes spin { 100% { transform: rotate(360deg); } }
 
-/* Hide Share button on desktop/laptop screens; show on phones */
+/* Hide top-bar Share button on desktop/laptop screens; show on phones */
 .mobile-only-share { display: none; }
 @media (max-width: 768px) {
   .mobile-only-share { display: inline-flex; }
@@ -407,10 +407,36 @@ select.week-select {
   padding: 18px 14px 12px;
   margin-bottom: 14px;
 }
-.chart-header { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 12px; }
+.chart-header { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 12px; gap: 8px; }
 .chart-title { font-size: 0.88rem; font-weight: 700; }
+.chart-header-right { display: flex; align-items: center; gap: 10px; }
 .chart-sub { font-size: 0.74rem; color: var(--text-muted); }
 .chart-wrapper { position: relative; height: 250px; width: 100%; }
+
+/* Desktop Chart Header Snapshot Export Link */
+.chart-export-btn {
+  display: none;
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.chart-export-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--accent);
+}
+@media (min-width: 769px) {
+  .desktop-only-export {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+}
 
 /* Bye Week Empty State */
 .bye-empty-state {
@@ -589,7 +615,7 @@ select.week-select {
   opacity: 0.75;
 }
 
-/* Add Team Modal */
+/* Modals */
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78);
   display: none; align-items: center; justify-content: center; padding: 16px; z-index: 100;
@@ -748,34 +774,4 @@ details.helper-box code { background: rgba(56, 189, 248, 0.15); color: var(--acc
 .opensource-link:hover {
   border-color: var(--accent);
   background: rgba(56, 189, 248, 0.1);
-}
-
-/* Desktop Chart Header Snapshot Export Link */
-.chart-header-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.chart-export-btn {
-  display: none;
-  background: rgba(56, 189, 248, 0.12);
-  color: var(--accent);
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  border-radius: 7px;
-  padding: 3px 8px;
-  font-size: 0.7rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-.chart-export-btn:hover {
-  background: rgba(56, 189, 248, 0.22);
-  border-color: var(--accent);
-}
-@media (min-width: 769px) {
-  .desktop-only-export {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
 }
