@@ -99,7 +99,7 @@
       </footer>
     </div>
 
-    <!-- TEAM DETAIL VIEW (Redesigned 2-Row Header) -->
+    <!-- TEAM DETAIL VIEW (2-Row Header) -->
     <div id="teamView" style="display:none;">
       <div class="topbar-stacked">
         <div class="topbar-row-1">
@@ -303,19 +303,35 @@
 
       <!-- About Us Content -->
       <div id="aboutContent" class="info-section">
-        <h2>📈 About Matchup Pulse</h2>
+        <div class="about-header-row">
+          <h2>📈 About Matchup Pulse</h2>
+          <span class="version-badge">v1.5 • Active</span>
+        </div>
         <p>
           <strong>Matchup Pulse</strong> was built by fantasy sports fans who wanted a better way to sweat game days—turning static box scores into live, minute-by-minute win probability momentum timelines.
         </p>
-        <h3>How It Works</h3>
-        <ul>
-          <li><strong>Live Momentum Curves:</strong> Tracks how your win probability shifts throughout the scoring period across Fantasy Football, Basketball, Hockey, and Baseball.</li>
-          <li><strong>Turning Point Attribution:</strong> Automatically pinpoints the biggest single-step swing of the week and cross-references live play-by-play events to show what caused it.</li>
-          <li><strong>Active & Remaining Starters:</strong> Combines your starting lineup with live pro game statuses so you know immediately how many players are currently in action or still left to play.</li>
+
+        <h3>What's New in v1.5</h3>
+        <ul class="changelog-list">
+          <li><strong>Multi-League Home Hub:</strong> Compare live win% across all your leagues at a glance and drag or tap arrows to pin favorites.</li>
+          <li><strong>Play-Attributed Turning Points:</strong> Automatically highlights the biggest win% swing and links it to live pro plays and starters.</li>
+          <li><strong>Active & Remaining Starters:</strong> Real-time starter game status counters for both sides of your matchup.</li>
         </ul>
-        <h3>Data Sources & Disclaimer</h3>
+
+        <h3>Methodology & Open Source</h3>
         <p>
-          All matchup scores, projections, and game statuses are retrieved directly from ESPN's publicly accessible fantasy endpoints. Matchup Pulse is an independent project and is not affiliated with, endorsed by, or sponsored by ESPN or any professional sports league.
+          Win probabilities, live scores, and projections are read directly from ESPN's public fantasy endpoints and logged at regular intervals into open CSV timelines so you can inspect the exact data behind every curve.
+        </p>
+        <div class="opensource-box">
+          <a class="opensource-link" href="https://github.com/matchup-pulse/matchup-pulse.github.io" target="_blank" rel="noopener">
+            <span>⌥ View Source Code & Data Logger on GitHub</span>
+            <span>↗</span>
+          </a>
+        </div>
+
+        <h3>Disclaimer</h3>
+        <p>
+          Matchup Pulse is an independent project and is not affiliated with, endorsed by, or sponsored by ESPN or any professional sports league.
         </p>
       </div>
 
@@ -349,6 +365,6 @@
     </div>
   </div>
 
-  <script src="./app.js"></script>
+  <script type="module" src="./js/main.js"></script>
 </body>
 </html>
