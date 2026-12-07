@@ -55,13 +55,18 @@ async function fetchLiveScoreboard(sport) {
   }
 }
 
-const playCache = new Map();
-
 function formatYyyymmddUtc(dateObj) {
   const y = dateObj.getUTCFullYear();
   const m = String(dateObj.getUTCMonth() + 1).padStart(2, "0");
   const d = String(dateObj.getUTCDate()).padStart(2, "0");
   return `${y}${m}${d}`;
+}
+
+function cleanPlayText(rawText) {
+  return rawText
+    .replace(/\s*\([^)]*Kick[^)]*\)/i, "")
+    .replace(/\s*\(\d+:\d+\s*-\s*\d+\w+\)/g, "")
+    .trim();
 }
 
 async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
@@ -93,9 +98,8 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
       || targetSide?.rosterForMatchupPeriod?.entries
       || [];
 
-    // Collect starter names & proTeamIds from the surging fantasy roster
     const starters = entries
-      .filter(e => e.lineupSlotId !== 20 && e.lineupSlotId !== 21) // exclude Bench & IR
+      .filter(e => e.lineupSlotId !== 20 && e.lineupSlotId !== 21)
       .map(e => {
         const p = e.playerPoolEntry?.player || {};
         const fullName = p.fullName || "";
@@ -131,7 +135,7 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
     let bestTimeDiff = Infinity;
 
     for (const ev of matchingEvents) {
-      if (sport === "fba") continue; // NBA doesn't have discrete scoringPlays summaries
+      if (sport === "fba") continue;
       const sumBase = SUMMARY_ENDPOINTS[sport];
       if (!sumBase) continue;
 
@@ -170,14 +174,6 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
   } catch (e) {
     return null;
   }
-}
-
-function cleanPlayText(rawText) {
-  // Trim extra point / kick parentheticals and verbose clock details for clean card display
-  return rawText
-    .replace(/\s*\([^)]*Kick[^)]*\)/i, "")
-    .replace(/\s*\(\d+:\d+\s*-\s*\d+\w+\)/g, "")
-    .trim();
 }
 
 export async function updateRosterCounts(weekNum) {
@@ -354,7 +350,6 @@ export function renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings) {
   document.getElementById("swingTime").textContent = formatLocalTimestamp(peakRow.timestamp);
   card.style.display = "block";
 
-  // Attempt to enrich with exact play-by-play description from ESPN game summary
   if (!isCat && !isSeasonStandings && (Math.abs(myScoreDiff) >= 0.5 || Math.abs(oppScoreDiff) >= 0.5)) {
     const scoreTag = mySurged
       ? `+${myScoreDiff.toFixed(1)} pts`
