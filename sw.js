@@ -1,4 +1,4 @@
-const CACHE_NAME = "matchup-pulse-v26";
+const CACHE_NAME = "matchup-pulse-v27";
 const ASSETS = [
   "./",
   "./index.html",
