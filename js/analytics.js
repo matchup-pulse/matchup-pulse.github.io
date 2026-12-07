@@ -1,10 +1,142 @@
 import {
+  SCOREBOARD_ENDPOINTS,
   state,
-  getActiveMatchupPeriod,
   parseUtcTimestamp,
   formatLocalTimestamp
 } from "./state.js";
-import { fetchProScoreboardEvents } from "./espnApi.js";
+import { fetchLiveScoreboard, fetchLeagueSchedule } from "./espnApi.js";
+
+const SUMMARY_ENDPOINTS = {
+  ffl: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary",
+  fba: "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+  flb: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/summary",
+  fhl: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/summary"
+};
+
+const playCache = new Map();
+
+function formatYyyymmddUtc(dateObj) {
+  const y = dateObj.getUTCFullYear();
+  const m = String(dateObj.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getUTCDate()).padStart(2, "0");
+  return `${y}${m}${d}`;
+}
+
+async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
+  const sport = state.activeTeam?.sport;
+  const leagueId = state.activeTeam?.leagueId;
+  const myTeamId = Number(state.activeTeam?.teamId);
+  if (!sport || !leagueId || !myTeamId) return null;
+
+  const endDt = parseUtcTimestamp(peakRow.timestamp) || new Date();
+  const startDt = parseUtcTimestamp(prevRow.timestamp) || new Date(endDt.getTime() - 20 * 60 * 1000);
+  const cacheKey = `${sport}_${leagueId}_${weekNum}_${prevRow.timestamp}_${peakRow.timestamp}_${mySurged}`;
+  if (playCache.has(cacheKey)) return playCache.get(cacheKey);
+
+  try {
+    const data = await fetchLeagueSchedule(sport, leagueId);
+    if (!data?.schedule) return null;
+
+    const matchup = data.schedule.find(m =>
+      m.matchupPeriodId === weekNum &&
+      (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
+    );
+    if (!matchup) return null;
+
+    const mySide = matchup.home?.teamId === myTeamId ? matchup.home : matchup.away;
+    const oppSide = mySide === matchup.home ? matchup.away : matchup.home;
+    const targetSide = mySurged ? mySide : oppSide;
+
+    const entries = targetSide?.rosterForCurrentScoringPeriod?.entries
+      || targetSide?.rosterForMatchupPeriod?.entries
+      || [];
+
+    // Collect starter names & proTeamIds from the surging fantasy roster
+    const starters = entries
+      .filter(e => e.lineupSlotId !== 20 && e.lineupSlotId !== 21) // exclude Bench & IR
+      .map(e => {
+        const p = e.playerPoolEntry?.player || {};
+        const fullName = p.fullName || "";
+        const lastName = p.lastName || fullName.split(" ").slice(-1)[0] || "";
+        return {
+          fullName,
+          lastName,
+          proTeamId: p.proTeamId
+        };
+      })
+      .filter(s => s.lastName);
+
+    if (!starters.length) return null;
+
+    const sbBase = SCOREBOARD_ENDPOINTS[sport];
+    if (!sbBase) return null;
+
+    const dateStr = formatYyyymmddUtc(endDt);
+    const sbRes = await fetch(`${sbBase}?dates=${dateStr}`);
+    if (!sbRes.ok) return null;
+    const sbData = await sbRes.json();
+
+    const proTeamIds = new Set(starters.map(s => String(s.proTeamId)));
+    const matchingEvents = (sbData.events || []).filter(ev => {
+      const comps = ev.competitions?.[0]?.competitors || [];
+      return comps.some(c => proTeamIds.has(String(c.team?.id)));
+    });
+
+    const windowStartMs = startDt.getTime() - 8 * 60 * 1000;
+    const windowEndMs = endDt.getTime() + 4 * 60 * 1000;
+
+    let bestMatch = null;
+    let bestTimeDiff = Infinity;
+
+    for (const ev of matchingEvents) {
+      if (sport === "fba") continue; // NBA doesn't have discrete scoringPlays summaries
+      const sumBase = SUMMARY_ENDPOINTS[sport];
+      if (!sumBase) continue;
+
+      const sumRes = await fetch(`${sumBase}?event=${ev.id}`);
+      if (!sumRes.ok) continue;
+      const sumData = await sumRes.json();
+
+      const scoringPlays = sumData.scoringPlays || [];
+      for (const play of scoringPlays) {
+        const text = play.text || "";
+        if (!text) continue;
+
+        const matchedStarter = starters.find(s =>
+          (s.fullName && text.includes(s.fullName)) ||
+          new RegExp(`\\b${s.lastName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)
+        );
+        if (!matchedStarter) continue;
+
+        const playTs = play.wallclock ? new Date(play.wallclock).getTime() : null;
+        if (playTs && !isNaN(playTs)) {
+          if (playTs >= windowStartMs && playTs <= windowEndMs) {
+            const diff = Math.abs(endDt.getTime() - playTs);
+            if (diff < bestTimeDiff) {
+              bestTimeDiff = diff;
+              bestMatch = cleanPlayText(text);
+            }
+          }
+        } else if (!bestMatch) {
+          bestMatch = cleanPlayText(text);
+        }
+      }
+    }
+
+    playCache.set(cacheKey, bestMatch);
+    return bestMatch;
+  } catch (e) {
+    return null;
+  }
+}
+
+function cleanPlayText(rawText) {
+  // Trim extra point / kick parentheticals and verbose clock details for clean card display
+  return rawText
+    .replace(/\s*\([^)]*Kick[^)]*\)/i, "")
+    .replace(/\s*\(\d+:\d+\s*-\s*\d+\w+\)/g, "")
+    .trim();
+}
 
 export async function updateRosterCounts(weekNum) {
   const myPill = document.getElementById("myRosterStatus");
@@ -12,249 +144,185 @@ export async function updateRosterCounts(weekNum) {
   if (!myPill || !oppPill) return;
 
   const isSeasonStandings = ["ROTO", "SEASON_POINTS", "POINTS"].includes(state.activeTeam?.scoringType);
-  if (isSeasonStandings || !state.leagueScheduleCache || state.leagueScheduleCache.leagueId !== String(state.activeTeam?.leagueId)) {
+  if (isSeasonStandings || !state.activeTeam?.leagueId) {
     myPill.style.display = "none";
     oppPill.style.display = "none";
     return;
   }
 
-  const data = state.leagueScheduleCache.data;
-  const activeWk = getActiveMatchupPeriod(data);
-  if (weekNum !== activeWk) {
-    myPill.style.display = "none";
-    oppPill.style.display = "none";
-    return;
-  }
+  try {
+    const sport = state.activeTeam.sport;
+    const [data, teamStateMap] = await Promise.all([
+      fetchLeagueSchedule(sport, state.activeTeam.leagueId),
+      fetchLiveScoreboard(sport)
+    ]);
 
-  const myTeamId = Number(state.activeTeam.teamId);
-  const matchup = (data.schedule || []).find(m =>
-    m.matchupPeriodId === weekNum &&
-    (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
-  );
-  if (!matchup) {
-    myPill.style.display = "none";
-    oppPill.style.display = "none";
-    return;
-  }
-
-  const oppTeamId = matchup.home?.teamId === myTeamId
-    ? Number(matchup.away?.teamId)
-    : Number(matchup.home?.teamId);
-
-  const events = await fetchProScoreboardEvents(state.activeTeam.sport);
-  const proTeamState = {};
-  for (const ev of events) {
-    const evState = ev.status?.type?.state || "pre";
-    const comp = ev.competitions?.[0];
-    for (const c of (comp?.competitors || [])) {
-      const pId = Number(c.id || c.team?.id);
-      if (pId) proTeamState[pId] = evState;
-    }
-  }
-
-  function countTeamRoster(tId) {
-    const teamObj = (data.teams || []).find(t => t.id === tId);
-    const entries = teamObj?.roster?.entries || [];
-    if (!entries.length) return null;
-
-    let active = 0;
-    let left = 0;
-    let totalStarters = 0;
-
-    for (const entry of entries) {
-      if (entry.lineupSlotId >= 20) continue;
-      const pInfo = entry.playerPoolEntry?.player || {};
-      const injury = (pInfo.injuryStatus || "").toUpperCase();
-      if (injury === "OUT" || injury === "IR" || injury === "SUSPENSION") continue;
-
-      totalStarters++;
-      const proId = Number(pInfo.proTeamId);
-      const pState = proTeamState[proId] || "pre";
-      if (pState === "in") active++;
-      else if (pState === "pre") left++;
-    }
-
-    if (!totalStarters) return null;
-    return { active, left, totalStarters };
-  }
-
-  function applyPill(el, counts) {
-    if (!counts) {
-      el.style.display = "none";
+    if (!data || !data.schedule) {
+      myPill.style.display = "none";
+      oppPill.style.display = "none";
       return;
     }
-    el.style.display = "inline-block";
-    if (counts.active === 0 && counts.left === 0) {
-      el.textContent = "All starters final";
-      el.classList.remove("has-live");
+
+    const myTeamId = Number(state.activeTeam.teamId);
+    const matchup = data.schedule.find(m =>
+      m.matchupPeriodId === weekNum &&
+      (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
+    );
+
+    if (!matchup) {
+      myPill.style.display = "none";
+      oppPill.style.display = "none";
+      return;
+    }
+
+    const mySide = matchup.home?.teamId === myTeamId ? matchup.home : matchup.away;
+    const oppSide = mySide === matchup.home ? matchup.away : matchup.home;
+
+    const countSide = side => {
+      const entries = side?.rosterForCurrentScoringPeriod?.entries
+        || side?.rosterForMatchupPeriod?.entries
+        || [];
+      if (!entries.length) return null;
+      let active = 0, left = 0;
+      for (const entry of entries) {
+        const slot = entry.lineupSlotId;
+        if (slot === 20 || slot === 21) continue;
+        const proTeamId = entry.playerPoolEntry?.player?.proTeamId;
+        const gameState = teamStateMap[proTeamId] || "pre";
+        if (gameState === "in") active++;
+        else if (gameState === "pre") left++;
+      }
+      return { active, left };
+    };
+
+    const myCounts = countSide(mySide);
+    const oppCounts = countSide(oppSide);
+
+    if (myCounts) {
+      myPill.textContent = `${myCounts.active} active • ${myCounts.left} left`;
+      myPill.classList.toggle("has-live", myCounts.active > 0);
+      myPill.style.display = "inline-block";
     } else {
-      el.textContent = `${counts.active} active • ${counts.left} left`;
-      el.classList.toggle("has-live", counts.active > 0);
+      myPill.style.display = "none";
     }
-  }
 
-  applyPill(myPill, countTeamRoster(myTeamId));
-  applyPill(oppPill, countTeamRoster(oppTeamId));
-}
-
-function getSwingCauseCache() {
-  try {
-    return JSON.parse(localStorage.getItem("mp_swing_causes") || "{}");
+    if (oppCounts) {
+      oppPill.textContent = `${oppCounts.active} active • ${oppCounts.left} left`;
+      oppPill.classList.toggle("has-live", oppCounts.active > 0);
+      oppPill.style.display = "inline-block";
+    } else {
+      oppPill.style.display = "none";
+    }
   } catch (e) {
-    return {};
+    myPill.style.display = "none";
+    oppPill.style.display = "none";
   }
 }
 
-function saveSwingCauseCache(key, text) {
-  try {
-    const cache = getSwingCauseCache();
-    cache[key] = text;
-    localStorage.setItem("mp_swing_causes", JSON.stringify(cache));
-  } catch (e) {}
-}
-
-function findMatchingStarterHighlight(data, myTeamId, oppTeamId, proTeamIdsInWindow, isPositiveSwing) {
-  const targetTeamId = isPositiveSwing ? myTeamId : oppTeamId;
-  const teamObj = (data?.teams || []).find(t => t.id === targetTeamId);
-  const entries = teamObj?.roster?.entries || [];
-  let bestStarter = null;
-  let bestPts = -1;
-
-  for (const entry of entries) {
-    if (entry.lineupSlotId >= 20) continue;
-    const pInfo = entry.playerPoolEntry?.player || {};
-    const proId = Number(pInfo.proTeamId);
-    const pts = Number(entry.playerPoolEntry?.appliedStatTotal ?? 0);
-    if (proTeamIdsInWindow.has(proId) && pts > bestPts) {
-      bestPts = pts;
-      bestStarter = { name: pInfo.fullName, pts };
-    }
-  }
-  return bestStarter;
-}
-
-export async function renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings) {
+export function renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings) {
   const card = document.getElementById("swingCalloutCard");
-  if (!card || rows.length < 2 || isSeasonStandings) {
-    if (card) card.style.display = "none";
-    return;
-  }
+  if (!card) return;
 
-  let maxAbsDelta = 0;
-  let bestIdx = -1;
-  for (let i = 1; i < rows.length; i++) {
-    const d = rows[i].win_pct - rows[i - 1].win_pct;
-    if (Math.abs(d) > maxAbsDelta) {
-      maxAbsDelta = Math.abs(d);
-      bestIdx = i;
-    }
-  }
-
-  if (bestIdx === -1 || maxAbsDelta < 0.5) {
+  if (!rows || rows.length < 2) {
     card.style.display = "none";
     return;
   }
 
-  const curr = rows[bestIdx];
-  const prev = rows[bestIdx - 1];
-  const delta = curr.win_pct - prev.win_pct;
-  const isUp = delta >= 0;
-  const sign = isUp ? "+" : "";
+  let maxAbsSwing = 0;
+  let bestIdx = -1;
 
-  card.style.display = "block";
-  card.className = `swing-card ${isUp ? "swing-up" : "swing-down"}`;
-  document.getElementById("swingTime").textContent = formatLocalTimestamp(curr.timestamp);
+  for (let i = 1; i < rows.length; i++) {
+    const delta = rows[i].win_pct - rows[i - 1].win_pct;
+    const absDelta = Math.abs(delta);
+    if (absDelta > maxAbsSwing) {
+      maxAbsSwing = absDelta;
+      bestIdx = i;
+    }
+  }
 
-  const deltaEl = document.getElementById("swingDelta");
-  deltaEl.textContent = `${sign}${delta.toFixed(1)}%`;
-  deltaEl.className = `swing-delta ${isUp ? "up" : "down"}`;
-
-  const cacheKey = `${state.activeTeam.id}_wk${weekNum}_${curr.timestamp}`;
-  const cachedCause = getSwingCauseCache()[cacheKey];
-  if (cachedCause) {
-    document.getElementById("swingCause").textContent = cachedCause;
+  if (bestIdx === -1 || maxAbsSwing < 0.5) {
+    card.style.display = "none";
     return;
   }
 
-  const myScoreDiff = curr.my_live - prev.my_live;
-  const oppScoreDiff = curr.opp_live - prev.opp_live;
-  const myProjDiff = curr.my_proj - prev.my_proj;
-  const oppProjDiff = curr.opp_proj - prev.opp_proj;
+  const prevRow = rows[bestIdx - 1];
+  const peakRow = rows[bestIdx];
+  const swingDelta = peakRow.win_pct - prevRow.win_pct;
+  const isPositive = swingDelta > 0;
 
-  let fallbackCause = "";
+  const myName = state.activeTeam?.name || "Your team";
+  const oppName = state.activeTeam?.oppByWeek?.[weekNum]
+    || state.activeTeam?.oppName
+    || (isSeasonStandings ? "1st Place" : "Opponent");
+
+  const myScoreDiff = peakRow.my_live - prevRow.my_live;
+  const oppScoreDiff = peakRow.opp_live - prevRow.opp_live;
+
+  let fallbackCauseText = "";
+  let mySurged = isPositive;
+
   if (isCat) {
-    fallbackCause = `${state.activeTeam.name} shifted from ${Math.round(prev.my_live)}-${Math.round(prev.opp_live)} to ${Math.round(curr.my_live)}-${Math.round(curr.opp_live)} categories`;
-  } else if (isUp && myScoreDiff >= 5) {
-    fallbackCause = `${state.activeTeam.name} surged +${myScoreDiff.toFixed(1)} pts (${prev.my_live.toFixed(1)} → ${curr.my_live.toFixed(1)})`;
-  } else if (!isUp && oppScoreDiff >= 5) {
-    fallbackCause = `${state.activeTeam.oppName || "Opponent"} surged +${oppScoreDiff.toFixed(1)} pts (${prev.opp_live.toFixed(1)} → ${curr.opp_live.toFixed(1)})`;
-  } else if (Math.abs(myProjDiff) >= 3 || Math.abs(oppProjDiff) >= 3) {
-    fallbackCause = `Projection swing (${state.activeTeam.name} ${myProjDiff >= 0 ? "+" : ""}${myProjDiff.toFixed(1)} vs ${oppProjDiff >= 0 ? "+" : ""}${oppProjDiff.toFixed(1)} proj)`;
+    if (Math.abs(myScoreDiff) >= Math.abs(oppScoreDiff) && myScoreDiff !== 0) {
+      const catChange = Math.round(myScoreDiff);
+      mySurged = catChange > 0;
+      fallbackCauseText = catChange > 0
+        ? `${myName} gained +${catChange} ${catChange === 1 ? "category" : "categories"} (${Math.round(prevRow.my_live)} → ${Math.round(peakRow.my_live)})`
+        : `${myName} dropped ${catChange} ${Math.abs(catChange) === 1 ? "category" : "categories"} (${Math.round(prevRow.my_live)} → ${Math.round(peakRow.my_live)})`;
+    } else if (oppScoreDiff !== 0) {
+      const catChange = Math.round(oppScoreDiff);
+      mySurged = false;
+      fallbackCauseText = catChange > 0
+        ? `${oppName} gained +${catChange} ${catChange === 1 ? "category" : "categories"} (${Math.round(prevRow.opp_live)} → ${Math.round(peakRow.opp_live)})`
+        : `${oppName} dropped ${catChange} ${Math.abs(catChange) === 1 ? "category" : "categories"}`;
+    } else {
+      fallbackCauseText = `Live category tiebreakers shifted (${prevRow.win_pct.toFixed(1)}% → ${peakRow.win_pct.toFixed(1)}%)`;
+    }
+  } else if (isSeasonStandings) {
+    if (Math.abs(myScoreDiff) >= 0.05) {
+      mySurged = myScoreDiff > 0;
+      fallbackCauseText = `${myName} ${myScoreDiff > 0 ? "added" : "lost"} ${myScoreDiff > 0 ? "+" : ""}${myScoreDiff.toFixed(1)} pts (${prevRow.my_live.toFixed(1)} → ${peakRow.my_live.toFixed(1)})`;
+    } else {
+      mySurged = false;
+      fallbackCauseText = `${oppName} moved ${oppScoreDiff > 0 ? "+" : ""}${oppScoreDiff.toFixed(1)} pts (${prevRow.opp_live.toFixed(1)} → ${peakRow.opp_live.toFixed(1)})`;
+    }
   } else {
-    fallbackCause = `Score moved to ${curr.my_live.toFixed(1)} – ${curr.opp_live.toFixed(1)}`;
+    if (Math.abs(myScoreDiff) >= Math.abs(oppScoreDiff) && Math.abs(myScoreDiff) >= 0.05) {
+      mySurged = myScoreDiff > 0;
+      fallbackCauseText = myScoreDiff > 0
+        ? `${myName} surged +${myScoreDiff.toFixed(1)} pts (${prevRow.my_live.toFixed(1)} → ${peakRow.my_live.toFixed(1)})`
+        : `${myName} lost ${myScoreDiff.toFixed(1)} pts (${prevRow.my_live.toFixed(1)} → ${peakRow.my_live.toFixed(1)})`;
+    } else if (Math.abs(oppScoreDiff) >= 0.05) {
+      mySurged = false;
+      fallbackCauseText = oppScoreDiff > 0
+        ? `${oppName} surged +${oppScoreDiff.toFixed(1)} pts (${prevRow.opp_live.toFixed(1)} → ${peakRow.opp_live.toFixed(1)})`
+        : `${oppName} lost ${oppScoreDiff.toFixed(1)} pts (${prevRow.opp_live.toFixed(1)} → ${peakRow.opp_live.toFixed(1)})`;
+    } else {
+      const projShift = (peakRow.my_proj - peakRow.opp_proj) - (prevRow.my_proj - prevRow.opp_proj);
+      fallbackCauseText = `Projected margin shifted ${projShift >= 0 ? "+" : ""}${projShift.toFixed(1)} pts`;
+    }
   }
 
-  document.getElementById("swingCause").textContent = fallbackCause;
+  card.className = `swing-card ${isPositive ? "swing-up" : "swing-down"}`;
+  const deltaEl = document.getElementById("swingDelta");
+  deltaEl.className = `swing-delta ${isPositive ? "up" : "down"}`;
+  deltaEl.textContent = `${isPositive ? "+" : ""}${swingDelta.toFixed(1)}%`;
 
-  const swingDate = parseUtcTimestamp(curr.timestamp);
-  if (!swingDate) return;
-  const minsAgo = (Date.now() - swingDate.getTime()) / 60000;
-  if (minsAgo > 360) {
-    saveSwingCauseCache(cacheKey, fallbackCause);
-    return;
+  const causeEl = document.getElementById("swingCause");
+  causeEl.textContent = fallbackCauseText;
+  document.getElementById("swingTime").textContent = formatLocalTimestamp(peakRow.timestamp);
+  card.style.display = "block";
+
+  // Attempt to enrich with exact play-by-play description from ESPN game summary
+  if (!isCat && !isSeasonStandings && (Math.abs(myScoreDiff) >= 0.5 || Math.abs(oppScoreDiff) >= 0.5)) {
+    const scoreTag = mySurged
+      ? `+${myScoreDiff.toFixed(1)} pts`
+      : `+${oppScoreDiff.toFixed(1)} pts`;
+    const whoTag = mySurged ? myName : oppName;
+
+    resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged).then(playDesc => {
+      if (playDesc && document.getElementById("swingCause")?.textContent === fallbackCauseText) {
+        document.getElementById("swingCause").textContent = `${playDesc} (${whoTag} ${scoreTag})`;
+      }
+    });
   }
-
-  try {
-    const events = await fetchProScoreboardEvents(state.activeTeam.sport);
-    const activeProIds = new Set();
-    let bestPlayText = null;
-
-    for (const ev of events) {
-      const evState = ev.status?.type?.state || "pre";
-      const comp = ev.competitions?.[0];
-      if (!comp) continue;
-
-      if (evState === "in" || evState === "post") {
-        for (const c of (comp.competitors || [])) {
-          const pid = Number(c.id || c.team?.id);
-          if (pid) activeProIds.add(pid);
-        }
-      }
-
-      if (evState === "in") {
-        const lastPlay = comp.situation?.lastPlay?.text;
-        const scoringPlays = comp.scoringPlays || [];
-        const latestScorePlay = scoringPlays.length ? scoringPlays[scoringPlays.length - 1]?.text : null;
-        const candidatePlay = latestScorePlay || lastPlay;
-        if (candidatePlay && !bestPlayText) {
-          bestPlayText = candidatePlay;
-        }
-      }
-    }
-
-    const data = state.leagueScheduleCache?.data;
-    const myTeamId = Number(state.activeTeam.teamId);
-    const matchup = (data?.schedule || []).find(m =>
-      m.matchupPeriodId === weekNum &&
-      (m.home?.teamId === myTeamId || m.away?.teamId === myTeamId)
-    );
-    const oppTeamId = matchup
-      ? (matchup.home?.teamId === myTeamId ? Number(matchup.away?.teamId) : Number(matchup.home?.teamId))
-      : null;
-
-    const starterHit = data ? findMatchingStarterHighlight(data, myTeamId, oppTeamId, activeProIds, isUp) : null;
-
-    let enriched = fallbackCause;
-    if (bestPlayText && starterHit) {
-      const cleanPlay = bestPlayText.length > 78 ? bestPlayText.slice(0, 75) + "..." : bestPlayText;
-      enriched = `${cleanPlay} • ${starterHit.name} (${starterHit.pts.toFixed(1)} pts)`;
-    } else if (bestPlayText) {
-      enriched = bestPlayText.length > 90 ? bestPlayText.slice(0, 87) + "..." : bestPlayText;
-    } else if (starterHit && starterHit.pts > 0) {
-      enriched = `${starterHit.name} (${starterHit.pts.toFixed(1)} pts) • ${fallbackCause}`;
-    }
-
-    document.getElementById("swingCause").textContent = enriched;
-    saveSwingCauseCache(cacheKey, enriched);
-  } catch (e) {}
 }
