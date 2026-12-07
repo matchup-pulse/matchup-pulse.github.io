@@ -1,261 +1,471 @@
-import { state } from "./state.js";
+import {
+  SPORT_LABELS,
+  SPORT_ICONS,
+  state,
+  formatLocalTimestamp,
+  compressFlatStretches
+} from "./state.js";
 
-export function closeShareModal() {
-  document.getElementById("shareModal").classList.remove("open");
-}
-
-function drawRoundedRect(ctx, x, y, w, h, r) {
+function drawRoundedRect(ctx, x, y, width, height, radius) {
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + width - radius, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+  ctx.lineTo(x + width, y + height - radius);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+  ctx.lineTo(x + radius, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
   ctx.closePath();
 }
 
-export async function shareMatchupCard() {
-  if (!state.activeTeam || !state.currentSnapshotMeta) {
-    alert("Wait a moment for your matchup data to finish loading first.");
-    return;
+function fitText(ctx, text, maxWidth, startSize, weight = "800") {
+  let size = startSize;
+  while (size > 16) {
+    ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    size -= 2;
+  }
+  return size;
+}
+
+function wrapTextLines(ctx, text, maxWidth, maxLines = 2) {
+  const words = text.split(/\s+/);
+  const lines = [];
+  let current = "";
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+      if (lines.length === maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    // Truncate with ellipsis if the final line still overflows
+    while (ctx.measureText(current).width > maxWidth && current.length > 3) {
+      current = `${current.slice(0, -4)}...`;
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+function getSwingDetailsForCard(weekNum, rows, isCat, isSeasonStandings) {
+  if (!rows || rows.length < 2) return null;
+
+  let maxAbsSwing = 0;
+  let bestIdx = -1;
+  for (let i = 1; i < rows.length; i++) {
+    const absDelta = Math.abs(rows[i].win_pct - rows[i - 1].win_pct);
+    if (absDelta > maxAbsSwing) {
+      maxAbsSwing = absDelta;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx === -1 || maxAbsSwing < 0.5) return null;
+
+  const prevRow = rows[bestIdx - 1];
+  const peakRow = rows[bestIdx];
+  const swingDelta = peakRow.win_pct - prevRow.win_pct;
+  const isPositive = swingDelta > 0;
+
+  // Prefer the live enriched DOM cause text (includes play-by-play callout when resolved)
+  const domCard = document.getElementById("swingCalloutCard");
+  const domCause = document.getElementById("swingCause")?.textContent?.trim();
+  let causeText = (domCard && domCard.style.display !== "none" && domCause) ? domCause : "";
+
+  if (!causeText) {
+    const myName = state.activeTeam?.name || "Your team";
+    const oppName = state.activeTeam?.oppByWeek?.[weekNum]
+      || state.activeTeam?.oppName
+      || (isSeasonStandings ? "1st Place" : "Opponent");
+    const myDiff = peakRow.my_live - prevRow.my_live;
+    const oppDiff = peakRow.opp_live - prevRow.opp_live;
+
+    if (isCat) {
+      if (Math.abs(myDiff) >= Math.abs(oppDiff) && myDiff !== 0) {
+        const c = Math.round(myDiff);
+        causeText = `${myName} ${c > 0 ? `gained +${c}` : `dropped ${c}`} ${Math.abs(c) === 1 ? "cat" : "cats"}`;
+      } else {
+        const c = Math.round(oppDiff);
+        causeText = `${oppName} ${c > 0 ? `gained +${c}` : `dropped ${c}`} ${Math.abs(c) === 1 ? "cat" : "cats"}`;
+      }
+    } else if (Math.abs(myDiff) >= Math.abs(oppDiff) && Math.abs(myDiff) >= 0.05) {
+      causeText = myDiff > 0
+        ? `${myName} surged +${myDiff.toFixed(1)} pts (${prevRow.my_live.toFixed(1)} → ${peakRow.my_live.toFixed(1)})`
+        : `${myName} lost ${myDiff.toFixed(1)} pts (${prevRow.my_live.toFixed(1)} → ${peakRow.my_live.toFixed(1)})`;
+    } else if (Math.abs(oppDiff) >= 0.05) {
+      causeText = oppDiff > 0
+        ? `${oppName} surged +${oppDiff.toFixed(1)} pts (${prevRow.opp_live.toFixed(1)} → ${peakRow.opp_live.toFixed(1)})`
+        : `${oppName} lost ${oppDiff.toFixed(1)} pts (${prevRow.opp_live.toFixed(1)} → ${peakRow.opp_live.toFixed(1)})`;
+    } else {
+      causeText = `Win% shifted ${prevRow.win_pct.toFixed(1)}% → ${peakRow.win_pct.toFixed(1)}%`;
+    }
   }
 
-  const meta = state.currentSnapshotMeta;
-  const W = 1080, H = 1350;
+  return {
+    isPositive,
+    deltaText: `${isPositive ? "+" : ""}${swingDelta.toFixed(1)}%`,
+    causeText,
+    timeText: formatLocalTimestamp(peakRow.timestamp)
+  };
+}
+
+export async function generateShareCardBlob() {
+  const weekNum = state.activeWeek;
+  const rows = state.weekDataCache[weekNum] || [];
+  if (!rows.length || !state.activeTeam) return null;
+
+  const isLight = document.body.classList.contains("light-mode");
+  const isCat = state.activeTeam.scoringType === "H2H_CATEGORY";
+  const isSeasonStandings = ["ROTO", "SEASON_POINTS", "POINTS"].includes(state.activeTeam.scoringType);
+  const latest = rows[rows.length - 1];
+  const first = rows[0];
+
+  const width = 1080;
+  const height = 1350;
   const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext("2d");
 
-  const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, "#131c31");
-  bg.addColorStop(0.55, "#090d16");
-  bg.addColorStop(1, "#060911");
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
+  const theme = isLight ? {
+    bgTop: "#f8fafc",
+    bgBottom: "#e2e8f0",
+    cardBg: "#ffffff",
+    cardBorder: "#cbd5e1",
+    textPrimary: "#0f172a",
+    textSecondary: "#475569",
+    textMuted: "#64748b",
+    pillBg: "#f1f5f9",
+    gridLine: "#e2e8f0",
+    midLine: "#cbd5e1",
+    green: "#16a34a",
+    red: "#dc2626",
+    accent: "#0284c7"
+  } : {
+    bgTop: "#0b0f17",
+    bgBottom: "#111827",
+    cardBg: "#151c28",
+    cardBorder: "#263042",
+    textPrimary: "#f8fafc",
+    textSecondary: "#94a3b8",
+    textMuted: "#64748b",
+    pillBg: "#1e293b",
+    gridLine: "#1e293b",
+    midLine: "#334155",
+    green: "#22c55e",
+    red: "#ef4444",
+    accent: "#38bdf8"
+  };
 
-  drawRoundedRect(ctx, 36, 36, W - 72, H - 72, 42);
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
-  ctx.lineWidth = 3;
-  ctx.stroke();
+  // Background gradient
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, theme.bgTop);
+  bgGrad.addColorStop(1, theme.bgBottom);
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
 
-  ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
-  drawRoundedRect(ctx, 76, 82, 420, 52, 16);
+  const pad = 56;
+  const cardW = width - pad * 2;
+
+  // Header Branding
+  const sport = state.activeTeam.sport || "ffl";
+  const sportIcon = SPORT_ICONS[sport] || "🏆";
+  const sportLabel = SPORT_LABELS[sport] || "FANTASY";
+  const periodLabel = isSeasonStandings ? `Period ${weekNum}` : `Week ${weekNum}`;
+
+  ctx.fillStyle = theme.accent;
+  ctx.font = '800 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(`${sportIcon}  ${sportLabel.toUpperCase()}  •  ${periodLabel.toUpperCase()}`, pad, 84);
+
+  ctx.fillStyle = theme.textMuted;
+  ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const brandText = "MATCHUP PULSE";
+  ctx.fillText(brandText, width - pad - ctx.measureText(brandText).width, 84);
+
+  // Hero Card (Win% + Matchup Scores)
+  const heroY = 114;
+  const heroH = 340;
+  drawRoundedRect(ctx, pad, heroY, cardW, heroH, 28);
+  ctx.fillStyle = theme.cardBg;
   ctx.fill();
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "700 24px Inter, -apple-system, sans-serif";
-  ctx.fillText(`${meta.sportLabel.toUpperCase()} • WK ${meta.weekNum}`, 100, 116);
-
-  const diff = meta.diff;
-  const deltaText = diff > 0.05 ? `▲ +${diff.toFixed(1)}%` : (diff < -0.05 ? `▼ ${diff.toFixed(1)}%` : "— 0.0%");
-  ctx.fillStyle = diff > 0.05 ? "rgba(16, 185, 129, 0.2)" : (diff < -0.05 ? "rgba(244, 63, 94, 0.2)" : "rgba(148, 163, 184, 0.18)");
-  drawRoundedRect(ctx, W - 280, 82, 204, 52, 26);
-  ctx.fill();
-  ctx.fillStyle = diff > 0.05 ? "#34d399" : (diff < -0.05 ? "#fb7185" : "#94a3b8");
-  ctx.font = "800 24px Inter, -apple-system, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText(deltaText, W - 178, 116);
-  ctx.textAlign = "left";
-
-  ctx.fillStyle = meta.winPct >= 50 ? "#34d399" : "#fb7185";
-  ctx.font = "800 124px Inter, -apple-system, sans-serif";
-  ctx.fillText(`${meta.winPct.toFixed(1)}%`, 76, 265);
-
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "700 24px Inter, -apple-system, sans-serif";
-  ctx.fillText("LIVE WIN PROBABILITY", 82, 306);
-
-  drawRoundedRect(ctx, 76, 344, W - 152, 230, 28);
-  ctx.fillStyle = "#111827";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
   ctx.lineWidth = 2;
+  ctx.strokeStyle = theme.cardBorder;
   ctx.stroke();
 
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "700 24px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.myName.slice(0, 22).toUpperCase(), 112, 398);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "800 62px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.myScoreText, 112, 470);
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "600 24px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.mySubText, 112, 514);
+  const winPct = latest.win_pct;
+  const isWinning = winPct >= 50;
+  ctx.fillStyle = isWinning ? theme.green : theme.red;
+  ctx.font = '900 104px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(`${winPct.toFixed(1)}%`, pad + 36, heroY + 124);
 
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "700 24px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.oppName.slice(0, 22).toUpperCase(), W - 112, 398);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "800 62px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.oppScoreText, W - 112, 470);
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "600 24px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.oppSubText, W - 112, 514);
-  ctx.textAlign = "left";
+  // Delta Pill
+  const delta = winPct - first.win_pct;
+  const deltaStr = `${delta > 0 ? "▲ +" : delta < 0 ? "▼ " : "— "}${Math.abs(delta).toFixed(1)}%`;
+  ctx.font = '800 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const pillW = ctx.measureText(deltaStr).width + 36;
+  drawRoundedRect(ctx, width - pad - 36 - pillW, heroY + 46, pillW, 48, 24);
+  ctx.fillStyle = theme.pillBg;
+  ctx.fill();
+  ctx.fillStyle = delta > 0 ? theme.green : delta < 0 ? theme.red : theme.textSecondary;
+  ctx.fillText(deltaStr, width - pad - 18 - pillW, heroY + 78);
 
-  const barX = 112, barY = 536, barW = W - 224, barH = 16;
+  // Team Names & Scores
+  const myName = state.activeTeam.name || "My Team";
+  const oppName = state.activeTeam.oppByWeek?.[weekNum]
+    || state.activeTeam.oppName
+    || (isSeasonStandings ? "1st Place" : "Opponent");
+
+  ctx.fillStyle = theme.textSecondary;
+  ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(myName.toUpperCase(), pad + 36, heroY + 186);
+  const oppHeader = oppName.toUpperCase();
+  ctx.fillText(oppHeader, width - pad - 36 - ctx.measureText(oppHeader).width, heroY + 186);
+
+  const myScoreStr = isCat ? `${Math.round(latest.my_live)}` : latest.my_live.toFixed(2);
+  const oppScoreStr = isCat ? `${Math.round(latest.opp_live)}` : latest.opp_live.toFixed(2);
+
+  ctx.fillStyle = theme.textPrimary;
+  ctx.font = '900 54px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(myScoreStr, pad + 36, heroY + 248);
+  ctx.fillText(oppScoreStr, width - pad - 36 - ctx.measureText(oppScoreStr).width, heroY + 248);
+
+  // Progress Bar
+  const barX = pad + 36;
+  const barY = heroY + 282;
+  const barW = cardW - 72;
+  const barH = 16;
   drawRoundedRect(ctx, barX, barY, barW, barH, 8);
-  ctx.fillStyle = "rgba(244, 63, 94, 0.35)";
+  ctx.fillStyle = theme.red;
   ctx.fill();
-  const fillW = Math.max(16, (Math.min(100, Math.max(0, meta.winPct)) / 100) * barW);
-  drawRoundedRect(ctx, barX, barY, fillW, barH, 8);
-  ctx.fillStyle = "#10b981";
-  ctx.fill();
-
-  const cBoxX = 76, cBoxY = 604, cBoxW = W - 152, cBoxH = 420;
-  drawRoundedRect(ctx, cBoxX, cBoxY, cBoxW, cBoxH, 28);
-  ctx.fillStyle = "#111827";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
-  ctx.stroke();
-
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "700 26px Inter, -apple-system, sans-serif";
-  ctx.fillText("Momentum Timeline", cBoxX + 34, cBoxY + 52);
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "600 22px Inter, -apple-system, sans-serif";
-  ctx.fillText(`Peak ${meta.peakPct.toFixed(1)}% • Low ${meta.lowPct.toFixed(1)}%`, cBoxX + cBoxW - 34, cBoxY + 52);
-  ctx.textAlign = "left";
-
-  const pX = cBoxX + 76, pY = cBoxY + 86, pW = cBoxW - 114, pH = cBoxH - 132;
-  const midY = pY + pH / 2;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.setLineDash([8, 8]);
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.38)";
-  ctx.lineWidth = 2;
-  ctx.moveTo(pX, midY);
-  ctx.lineTo(pX + pW, midY);
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.fillStyle = "#64748b";
-  ctx.font = "600 20px Inter, -apple-system, sans-serif";
-  ctx.fillText("100%", cBoxX + 18, pY + 14);
-  ctx.fillText("50%", cBoxX + 26, midY + 7);
-  ctx.fillText("0%", cBoxX + 36, pY + pH);
-
-  // Use compressed displayPoints when available so snapshot matches UI timeline
-  const series = (meta.displayPoints && meta.displayPoints.length > 0)
-    ? meta.displayPoints.map(p => ({ val: p.row.win_pct, compressed: Boolean(p.compressedFrom) }))
-    : meta.probs.map(val => ({ val, compressed: false }));
-
-  if (series.length > 0) {
-    const coords = series.map((pt, idx) => ({
-      x: series.length === 1 ? pX + pW / 2 : pX + (idx / (series.length - 1)) * pW,
-      y: pY + ((100 - pt.val) / 100) * pH,
-      val: pt.val,
-      compressed: pt.compressed
-    }));
-
-    if (coords.length > 1) {
-      for (let i = 1; i < coords.length; i++) {
-        const p0 = coords[i - 1], p1 = coords[i];
-        ctx.save();
-        ctx.beginPath();
-        ctx.lineWidth = 6;
-        ctx.lineCap = "round";
-        if (p1.compressed) {
-          ctx.setLineDash([10, 10]);
-        }
-        ctx.strokeStyle = (p0.val >= 50 && p1.val >= 50) ? "#10b981" :
-                          (p0.val < 50 && p1.val < 50) ? "#f43f5e" : "#38bdf8";
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    // Highlight first global peak & global low dots, plus live endpoint
-    const vals = coords.map(c => c.val);
-    const firstPeakIdx = vals.indexOf(meta.peakPct);
-    const firstLowIdx = vals.indexOf(meta.lowPct);
-
-    coords.forEach((pt, idx) => {
-      const isPeak = idx === firstPeakIdx;
-      const isLow = idx === firstLowIdx;
-      const isLast = idx === coords.length - 1;
-      if (!isPeak && !isLow && !isLast) return;
-
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, isPeak || isLow ? 11 : 9, 0, Math.PI * 2);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fill();
-
-      if (isPeak || isLow) {
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = isPeak ? "#10b981" : "#f43f5e";
-        ctx.stroke();
-      }
-    });
-  }
-
-  const swingEl = document.getElementById("swingCalloutCard");
-  if (swingEl && swingEl.style.display !== "none") {
-    const sDelta = document.getElementById("swingDelta").textContent;
-    const sCause = document.getElementById("swingCause").textContent;
-    drawRoundedRect(ctx, 76, 1048, W - 152, 92, 20);
-    ctx.fillStyle = "rgba(56, 189, 248, 0.1)";
+  const greenW = Math.max(0, Math.min(barW, (winPct / 100) * barW));
+  if (greenW > 0) {
+    drawRoundedRect(ctx, barX, barY, greenW, barH, 8);
+    ctx.fillStyle = theme.green;
     ctx.fill();
-    ctx.fillStyle = "#38bdf8";
-    ctx.font = "800 20px Inter, -apple-system, sans-serif";
-    ctx.fillText(`⚡ BIGGEST SWING (${sDelta})`, 104, 1084);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "600 22px Inter, -apple-system, sans-serif";
-    const trimmedCause = sCause.length > 64 ? sCause.slice(0, 61) + "..." : sCause;
-    ctx.fillText(trimmedCause, 104, 1118);
   }
 
-  const footerY = 1235;
-  drawRoundedRect(ctx, 76, footerY - 36, 52, 52, 14);
-  ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+  // Compressed Momentum Chart Card
+  const chartCardY = 478;
+  const chartCardH = 440;
+  drawRoundedRect(ctx, pad, chartCardY, cardW, chartCardH, 28);
+  ctx.fillStyle = theme.cardBg;
   ctx.fill();
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.4)";
   ctx.lineWidth = 2;
+  ctx.strokeStyle = theme.cardBorder;
   ctx.stroke();
-  ctx.font = "30px serif";
-  ctx.fillText("📈", 87, footerY);
 
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "800 28px Inter, -apple-system, sans-serif";
-  ctx.fillText("Matchup Pulse", 144, footerY - 8);
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "600 20px Inter, -apple-system, sans-serif";
-  ctx.fillText("matchup-pulse.github.io", 144, footerY + 18);
+  ctx.fillStyle = theme.textPrimary;
+  ctx.font = '800 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText("Momentum Timeline", pad + 36, chartCardY + 48);
 
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#64748b";
-  ctx.font = "600 20px Inter, -apple-system, sans-serif";
-  ctx.fillText(meta.updatedText, W - 76, footerY + 4);
-  ctx.textAlign = "left";
+  const rangeLabel = `${formatLocalTimestamp(first.timestamp)} → ${formatLocalTimestamp(latest.timestamp)}`;
+  ctx.fillStyle = theme.textMuted;
+  ctx.font = '600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(rangeLabel, width - pad - 36 - ctx.measureText(rangeLabel).width, chartCardY + 48);
 
-  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-  if (blob) {
-    const file = new File([blob], "matchup-pulse.png", { type: "image/png" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({
-          title: `${meta.myName} vs ${meta.oppName} • Matchup Pulse`,
-          text: `${meta.myName} (${meta.winPct.toFixed(1)}% win prob) vs ${meta.oppName} — tracked on Matchup Pulse`,
-          files: [file]
-        });
-        return;
-      } catch (e) {
-        if (e && e.name === "AbortError") return;
-      }
-    }
+  const compressed = compressFlatStretches(rows);
+  const plotX = pad + 88;
+  const plotY = chartCardY + 84;
+  const plotW = cardW - 128;
+  const plotH = 290;
+
+  // Grid lines & Y-axis labels
+  [100, 75, 50, 25, 0].forEach(pct => {
+    const y = plotY + plotH - (pct / 100) * plotH;
+    ctx.beginPath();
+    ctx.moveTo(plotX, y);
+    ctx.lineTo(plotX + plotW, y);
+    ctx.strokeStyle = pct === 50 ? theme.midLine : theme.gridLine;
+    ctx.lineWidth = pct === 50 ? 2 : 1.5;
+    if (pct === 50) ctx.setLineDash([8, 6]);
+    else ctx.setLineDash([]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = theme.textMuted;
+    ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const lbl = `${pct}%`;
+    ctx.fillText(lbl, plotX - 14 - ctx.measureText(lbl).width, y + 6);
+  });
+
+  // Compute coordinates
+  const n = compressed.length;
+  const coords = compressed.map((item, idx) => {
+    const x = n === 1 ? plotX + plotW / 2 : plotX + (idx / (n - 1)) * plotW;
+    const y = plotY + plotH - (item.row.win_pct / 100) * plotH;
+    return { x, y, item };
+  });
+
+  // Line segments (dashed for compressed bridges)
+  for (let i = 1; i < coords.length; i++) {
+    const prev = coords[i - 1];
+    const curr = coords[i];
+    ctx.beginPath();
+    ctx.moveTo(prev.x, prev.y);
+    ctx.lineTo(curr.x, curr.y);
+    ctx.lineWidth = curr.item.isBridge ? 2.5 : 4.5;
+    if (curr.item.isBridge) ctx.setLineDash([6, 6]);
+    else ctx.setLineDash([]);
+    ctx.strokeStyle = curr.item.isBridge
+      ? theme.textMuted
+      : curr.item.row.win_pct >= 50
+        ? theme.green
+        : theme.red;
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
-  const dataUrl = canvas.toDataURL("image/png");
-  document.getElementById("sharePreviewImg").src = dataUrl;
-  document.getElementById("shareDownloadLink").href = dataUrl;
-  document.getElementById("shareModal").classList.add("open");
+  // Extrema markers (start, peak, low, latest)
+  let peakIdx = 0;
+  let lowIdx = 0;
+  coords.forEach((c, i) => {
+    if (c.item.row.win_pct > coords[peakIdx].item.row.win_pct) peakIdx = i;
+    if (c.item.row.win_pct < coords[lowIdx].item.row.win_pct) lowIdx = i;
+  });
+
+  const markerSet = new Set([0, peakIdx, lowIdx, coords.length - 1]);
+  markerSet.forEach(idx => {
+    const c = coords[idx];
+    if (!c) return;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, idx === coords.length - 1 ? 8 : 6, 0, Math.PI * 2);
+    ctx.fillStyle = c.item.row.win_pct >= 50 ? theme.green : theme.red;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = theme.cardBg;
+    ctx.stroke();
+  });
+
+  // X-axis local timestamps
+  const xTickIndices = n <= 4
+    ? coords.map((_, i) => i)
+    : [0, Math.floor((n - 1) / 3), Math.floor(((n - 1) * 2) / 3), n - 1];
+  ctx.fillStyle = theme.textMuted;
+  ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  xTickIndices.forEach(idx => {
+    const c = coords[idx];
+    if (!c) return;
+    const tLabel = formatLocalTimestamp(c.item.row.timestamp);
+    const tw = ctx.measureText(tLabel).width;
+    const clampedX = Math.max(plotX, Math.min(plotX + plotW - tw, c.x - tw / 2));
+    ctx.fillText(tLabel, clampedX, plotY + plotH + 34);
+  });
+
+  // 3 Summary Stat Boxes (Peak Win%, Low Win%, Points Diff)
+  const statsY = 942;
+  const statsH = 136;
+  const gap = 20;
+  const boxW = (cardW - gap * 2) / 3;
+
+  const peakVal = Math.max(...rows.map(r => r.win_pct));
+  const lowVal = Math.min(...rows.map(r => r.win_pct));
+
+  let thirdLabel = "POINTS DIFF";
+  let thirdVal = "";
+  let thirdColor = theme.textPrimary;
+
+  if (isCat) {
+    thirdLabel = "CAT LEAD";
+    const catDiff = Math.round(latest.my_live - latest.opp_live);
+    thirdVal = `${catDiff >= 0 ? "+" : ""}${catDiff}`;
+    thirdColor = catDiff >= 0 ? theme.green : theme.red;
+  } else if (isSeasonStandings) {
+    thirdLabel = "PTS BEHIND";
+    const gapPts = Math.max(0, latest.opp_live - latest.my_live);
+    thirdVal = gapPts === 0 ? "1st" : `-${gapPts.toFixed(1)} pts`;
+    thirdColor = gapPts === 0 ? theme.green : theme.red;
+  } else {
+    thirdLabel = "POINTS DIFF";
+    const margin = latest.my_proj - latest.opp_proj;
+    thirdVal = `${margin >= 0 ? "+" : ""}${margin.toFixed(1)} pts`;
+    thirdColor = margin >= 0 ? theme.green : theme.red;
+  }
+
+  const statBoxes = [
+    { label: "PEAK WIN%", value: `${peakVal.toFixed(1)}%`, color: theme.green },
+    { label: "LOW WIN%", value: `${lowVal.toFixed(1)}%`, color: theme.red },
+    { label: thirdLabel, value: thirdVal, color: thirdColor }
+  ];
+
+  statBoxes.forEach((box, idx) => {
+    const bx = pad + idx * (boxW + gap);
+    drawRoundedRect(ctx, bx, statsY, boxW, statsH, 22);
+    ctx.fillStyle = theme.cardBg;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = theme.cardBorder;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.textSecondary;
+    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const lw = ctx.measureText(box.label).width;
+    ctx.fillText(box.label, bx + (boxW - lw) / 2, statsY + 46);
+
+    ctx.fillStyle = box.color;
+    const vSize = fitText(ctx, box.value, boxW - 28, 38, "900");
+    ctx.font = `900 ${vSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    const vw = ctx.measureText(box.value).width;
+    ctx.fillText(box.value, bx + (boxW - vw) / 2, statsY + 100);
+  });
+
+  // Biggest Turning Point Card (synced with play-by-play callout)
+  const swing = getSwingDetailsForCard(weekNum, rows, isCat, isSeasonStandings);
+  const swingY = 1102;
+  const swingH = 176;
+
+  drawRoundedRect(ctx, pad, swingY, cardW, swingH, 24);
+  ctx.fillStyle = theme.cardBg;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = theme.cardBorder;
+  ctx.stroke();
+
+  if (swing) {
+    // Left accent stripe
+    drawRoundedRect(ctx, pad, swingY, 10, swingH, 5);
+    ctx.fillStyle = swing.isPositive ? theme.green : theme.red;
+    ctx.fill();
+
+    ctx.fillStyle = theme.textSecondary;
+    ctx.font = '800 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillText("⚡  BIGGEST TURNING POINT", pad + 32, swingY + 44);
+
+    ctx.fillStyle = theme.textMuted;
+    ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillText(swing.timeText, width - pad - 32 - ctx.measureText(swing.timeText).width, swingY + 44);
+
+    ctx.fillStyle = swing.isPositive ? theme.green : theme.red;
+    ctx.font = '900 36px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const deltaW = ctx.measureText(swing.deltaText).width;
+    ctx.fillText(swing.deltaText, pad + 32, swingY + 102);
+
+    const causeX = pad + 32 + deltaW + 22;
+    const causeMaxW = cardW - (causeX - pad) - 32;
+    ctx.fillStyle = theme.textPrimary;
+    ctx.font = '700 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const causeLines = wrapTextLines(ctx, swing.causeText, causeMaxW, 2);
+
+    if (causeLines.length === 1) {
+      ctx.fillText(causeLines[0], causeX, swingY + 100);
+    } else {
+      ctx.fillText(causeLines[0], causeX, swingY + 86);
+      ctx.fillText(causeLines[1], causeX, swingY + 120);
+    }
+  } else {
+    ctx.fillStyle = theme.textMuted;
+    ctx.font = '700 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    const steadyText = "Steady matchup progression — no major swings logged";
+    ctx.fillText(steadyText, pad + (cardW - ctx.measureText(steadyText).width) / 2, swingY + 96);
+  }
+
+  return new Promise(resolve => {
+    canvas.toBlob(blob => resolve(blob), "image/png");
+  });
 }
