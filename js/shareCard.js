@@ -1,10 +1,49 @@
 import {
-  SPORT_LABELS,
-  SPORT_ICONS,
   state,
-  formatLocalTimestamp,
-  compressFlatStretches
+  formatLocalTimestamp
 } from "./state.js";
+
+const CARD_SPORT_LABELS = {
+  ffl: "Fantasy Football",
+  fba: "Fantasy Basketball",
+  flb: "Fantasy Baseball",
+  fhl: "Fantasy Hockey"
+};
+
+const CARD_SPORT_ICONS = {
+  ffl: "🏈",
+  fba: "🏀",
+  flb: "⚾",
+  fhl: "🏒"
+};
+
+function compressTimelineRows(rows) {
+  if (!rows || rows.length <= 2) {
+    return (rows || []).map(row => ({ row, isBridge: false }));
+  }
+
+  const out = [{ row: rows[0], isBridge: false }];
+  let i = 1;
+
+  while (i < rows.length - 1) {
+    const prevPct = out[out.length - 1].row.win_pct;
+    let j = i;
+    while (j < rows.length - 1 && Math.abs(rows[j].win_pct - prevPct) < 0.05) {
+      j++;
+    }
+    const flatCount = j - i;
+    if (flatCount >= 3) {
+      out.push({ row: rows[j - 1], isBridge: true });
+      i = j;
+    } else {
+      out.push({ row: rows[i], isBridge: false });
+      i++;
+    }
+  }
+
+  out.push({ row: rows[rows.length - 1], isBridge: false });
+  return out;
+}
 
 function drawRoundedRect(ctx, x, y, width, height, radius) {
   ctx.beginPath();
@@ -46,7 +85,6 @@ function wrapTextLines(ctx, text, maxWidth, maxLines = 2) {
     }
   }
   if (current && lines.length < maxLines) {
-    // Truncate with ellipsis if the final line still overflows
     while (ctx.measureText(current).width > maxWidth && current.length > 3) {
       current = `${current.slice(0, -4)}...`;
     }
@@ -176,8 +214,8 @@ export async function generateShareCardBlob() {
 
   // Header Branding
   const sport = state.activeTeam.sport || "ffl";
-  const sportIcon = SPORT_ICONS[sport] || "🏆";
-  const sportLabel = SPORT_LABELS[sport] || "FANTASY";
+  const sportIcon = CARD_SPORT_ICONS[sport] || "🏆";
+  const sportLabel = CARD_SPORT_LABELS[sport] || "FANTASY";
   const periodLabel = isSeasonStandings ? `Period ${weekNum}` : `Week ${weekNum}`;
 
   ctx.fillStyle = theme.accent;
@@ -270,7 +308,7 @@ export async function generateShareCardBlob() {
   ctx.font = '600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.fillText(rangeLabel, width - pad - 36 - ctx.measureText(rangeLabel).width, chartCardY + 48);
 
-  const compressed = compressFlatStretches(rows);
+  const compressed = compressTimelineRows(rows);
   const plotX = pad + 88;
   const plotY = chartCardY + 84;
   const plotW = cardW - 128;
@@ -428,7 +466,6 @@ export async function generateShareCardBlob() {
   ctx.stroke();
 
   if (swing) {
-    // Left accent stripe
     drawRoundedRect(ctx, pad, swingY, 10, swingH, 5);
     ctx.fillStyle = swing.isPositive ? theme.green : theme.red;
     ctx.fill();
