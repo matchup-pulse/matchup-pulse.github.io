@@ -506,3 +506,95 @@ export async function generateShareCardBlob() {
     canvas.toBlob(blob => resolve(blob), "image/png");
   });
 }
+
+let currentShareBlob = null;
+let currentShareObjectUrl = null;
+
+export async function openShareModal() {
+  const modal = document.getElementById("shareModal");
+  const previewImg = document.getElementById("sharePreviewImg");
+  const statusEl = document.getElementById("shareStatusText");
+  const nativeBtn = document.getElementById("nativeShareBtn");
+
+  if (!modal) return;
+  modal.classList.add("open");
+  if (statusEl) statusEl.textContent = "Generating share card...";
+  if (previewImg) previewImg.style.display = "none";
+
+  try {
+    const blob = await generateShareCardBlob();
+    if (!blob) {
+      if (statusEl) statusEl.textContent = "No matchup data available to share yet.";
+      return;
+    }
+
+    currentShareBlob = blob;
+    if (currentShareObjectUrl) URL.revokeObjectURL(currentShareObjectUrl);
+    currentShareObjectUrl = URL.createObjectURL(blob);
+
+    if (previewImg) {
+      previewImg.src = currentShareObjectUrl;
+      previewImg.style.display = "block";
+    }
+    if (statusEl) statusEl.textContent = "";
+
+    if (nativeBtn) {
+      const testFile = new File([blob], "matchup-pulse.png", { type: "image/png" });
+      const canNativeShare = Boolean(navigator.canShare && navigator.canShare({ files: [testFile] }));
+      nativeBtn.style.display = canNativeShare ? "inline-flex" : "none";
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Could not render share card.";
+  }
+}
+
+export function closeShareModal() {
+  const modal = document.getElementById("shareModal");
+  if (modal) modal.classList.remove("open");
+}
+
+export async function copyShareImage() {
+  const statusEl = document.getElementById("shareStatusText");
+  if (!currentShareBlob) return;
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({ "image/png": currentShareBlob })
+    ]);
+    if (statusEl) statusEl.textContent = "Copied image to clipboard!";
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Clipboard copy unsupported here — use Download instead.";
+  }
+}
+
+export function downloadShareImage() {
+  if (!currentShareBlob) return;
+  const weekNum = state.activeWeek || "week";
+  const teamSlug = (state.activeTeam?.name || "matchup")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+
+  const a = document.createElement("a");
+  a.href = currentShareObjectUrl || URL.createObjectURL(currentShareBlob);
+  a.download = `${teamSlug}-week-${weekNum}-pulse.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+export async function nativeShareImage() {
+  if (!currentShareBlob) return;
+  const weekNum = state.activeWeek || "";
+  const file = new File([currentShareBlob], `matchup-pulse-week-${weekNum}.png`, {
+    type: "image/png"
+  });
+  try {
+    await navigator.share({
+      files: [file],
+      title: "Matchup Pulse",
+      text: `${state.activeTeam?.name || "My Team"} — Week ${weekNum} Win Probability`
+    });
+  } catch (e) {
+    // User canceled native share sheet
+  }
+}
