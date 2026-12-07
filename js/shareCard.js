@@ -532,18 +532,19 @@ export function downloadShareImage() {
 
 export function closeShareModal() {
   const overlay = document.getElementById("shareModalOverlay") || document.getElementById("shareModal");
-  if (overlay) overlay.classList.remove("open");
+  if (overlay) {
+    overlay.classList.remove("open");
+    overlay.style.display = "none";
+  }
 }
 
 function showFallbackModal(blob, objectUrl) {
   const overlay = document.getElementById("shareModalOverlay") || document.getElementById("shareModal");
   if (!overlay) {
-    // Ultimate fallback if no modal exists in DOM: download directly
     downloadShareImage();
     return;
   }
 
-  // Inject preview image into whichever container exists in index.html
   const previewImg = document.getElementById("sharePreviewImg");
   const imgContainer = document.getElementById("shareImgContainer")
     || document.getElementById("shareImagePreview")
@@ -554,11 +555,28 @@ function showFallbackModal(blob, objectUrl) {
     previewImg.style.display = "block";
   } else if (imgContainer) {
     imgContainer.innerHTML = `<img src="${objectUrl}" alt="Matchup Snapshot" style="width:100%;max-height:55vh;object-fit:contain;border-radius:12px;margin:12px 0;display:block;">`;
+  } else {
+    // If no dedicated image container exists inside the modal, insert right before the button row
+    const modalCard = overlay.firstElementChild || overlay;
+    let existingImg = modalCard.querySelector("img.generated-share-img");
+    if (!existingImg) {
+      existingImg = document.createElement("img");
+      existingImg.className = "generated-share-img";
+      existingImg.style.cssText = "width:100%;max-height:55vh;object-fit:contain;border-radius:12px;margin:12px 0;display:block;";
+      const btnRow = modalCard.querySelector("div:last-child, .modal-actions, .share-actions");
+      if (btnRow && btnRow.parentNode === modalCard) {
+        modalCard.insertBefore(existingImg, btnRow);
+      } else {
+        modalCard.appendChild(existingImg);
+      }
+    }
+    existingImg.src = objectUrl;
   }
 
-  // Wire up the Download PNG button inside the modal
   const dlBtn = document.getElementById("downloadShareBtn")
-    || overlay.querySelector("button.primary, button[id*='download' i], a[id*='download' i]");
+    || Array.from(overlay.querySelectorAll("button, a")).find(el =>
+      /download/i.test(el.textContent || "")
+    );
   if (dlBtn) {
     dlBtn.onclick = e => {
       e.preventDefault();
@@ -567,37 +585,40 @@ function showFallbackModal(blob, objectUrl) {
   }
 
   overlay.classList.add("open");
+  overlay.style.display = "flex";
 }
 
 export async function shareMatchupCard() {
-  const blob = await generateShareCardBlob();
-  if (!blob) return;
+  try {
+    const blob = await generateShareCardBlob();
+    if (!blob) return;
 
-  currentShareBlob = blob;
-  if (currentShareObjectUrl) URL.revokeObjectURL(currentShareObjectUrl);
-  currentShareObjectUrl = URL.createObjectURL(blob);
+    currentShareBlob = blob;
+    if (currentShareObjectUrl) URL.revokeObjectURL(currentShareObjectUrl);
+    currentShareObjectUrl = URL.createObjectURL(blob);
 
-  const fileName = getDownloadFilename();
-  const file = new File([blob], fileName, { type: "image/png" });
-  const weekNum = state.activeWeek || "";
+    const fileName = getDownloadFilename();
+    const file = new File([blob], fileName, { type: "image/png" });
+    const weekNum = state.activeWeek || "";
 
-  // 1. Try native OS share sheet first (iOS, Android, macOS Safari/Chrome)
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({
-        files: [file],
-        title: "Matchup Pulse",
-        text: `${state.activeTeam?.name || "My Team"} — Week ${weekNum} Win Probability`
-      });
-      return;
-    } catch (err) {
-      // If the user dismissed the share sheet, do nothing
-      if (err?.name === "AbortError") return;
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: "Matchup Pulse",
+          text: `${state.activeTeam?.name || "My Team"} — Week ${weekNum} Win Probability`
+        });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        // Fall through to modal if NotAllowedError or unsupported file share occurs
+      }
     }
-  }
 
-  // 2. Desktop browsers without Web Share file support: show fallback modal with working Download PNG
-  showFallbackModal(blob, currentShareObjectUrl);
+    showFallbackModal(blob, currentShareObjectUrl);
+  } catch (err) {
+    console.error("Share card error:", err);
+  }
 }
 
 export { shareMatchupCard as openShareModal };
