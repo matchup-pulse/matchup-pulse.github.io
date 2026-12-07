@@ -598,3 +598,5 @@ export async function nativeShareImage() {
     // User canceled native share sheet
   }
 }
+
+export { openShareModal as shareMatchupCard };
