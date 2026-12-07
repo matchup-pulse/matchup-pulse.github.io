@@ -506,15 +506,15 @@ export function renderWeek(weekNum) {
     const marginEl = document.getElementById("projMargin");
     marginEl.textContent = (rotoDiff >= 0 ? "+" : "") + rotoDiff.toFixed(1);
     marginEl.style.color = rotoDiff >= 0 ? "var(--green-text)" : "var(--red-text)";
-  } else {
+} else {
     myScoreText = latest.my_live.toFixed(2);
     oppScoreText = latest.opp_live.toFixed(2);
     mySubText = `Proj: ${latest.my_proj.toFixed(1)}`;
     oppSubText = `Proj: ${latest.opp_proj.toFixed(1)}`;
-    document.getElementById("marginLabel").textContent = "Proj Margin";
+    document.getElementById("marginLabel").textContent = "Points Diff";
     const margin = latest.my_proj - latest.opp_proj;
     const marginEl = document.getElementById("projMargin");
-    marginEl.textContent = (margin >= 0 ? "+" : "") + margin.toFixed(1);
+    marginEl.textContent = `${margin >= 0 ? "+" : ""}${margin.toFixed(1)} pts`;
     marginEl.style.color = margin >= 0 ? "var(--green-text)" : "var(--red-text)";
   }
 
