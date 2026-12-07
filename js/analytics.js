@@ -1,10 +1,10 @@
 import {
   SCOREBOARD_ENDPOINTS,
   state,
+  getCurrentSeason,
   parseUtcTimestamp,
   formatLocalTimestamp
 } from "./state.js";
-import { fetchLiveScoreboard, fetchLeagueSchedule } from "./espnApi.js";
 
 const SUMMARY_ENDPOINTS = {
   ffl: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary",
@@ -12,6 +12,48 @@ const SUMMARY_ENDPOINTS = {
   flb: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/summary",
   fhl: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/summary"
 };
+
+const playCache = new Map();
+
+async function fetchLeagueSchedule(sport, leagueId) {
+  const now = Date.now();
+  if (
+    state.leagueScheduleCache &&
+    state.leagueScheduleCache.sport === sport &&
+    state.leagueScheduleCache.leagueId === String(leagueId) &&
+    now - state.leagueScheduleCache.ts < 20000
+  ) {
+    return state.leagueScheduleCache.data;
+  }
+
+  const season = getCurrentSeason(sport);
+  const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/${sport}/seasons/${season}/segments/0/leagues/${leagueId}?view=mMatchup&view=mMatchupScore&view=mRoster&view=mTeam`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = await res.json();
+  state.leagueScheduleCache = { sport, leagueId: String(leagueId), ts: now, data };
+  return data;
+}
+
+async function fetchLiveScoreboard(sport) {
+  const endpoint = SCOREBOARD_ENDPOINTS[sport];
+  if (!endpoint) return {};
+  try {
+    const res = await fetch(endpoint);
+    if (!res.ok) return {};
+    const data = await res.json();
+    const map = {};
+    for (const ev of data.events || []) {
+      const gameState = ev.status?.type?.state || "pre";
+      for (const comp of ev.competitions?.[0]?.competitors || []) {
+        if (comp.team?.id) map[comp.team.id] = gameState;
+      }
+    }
+    return map;
+  } catch (e) {
+    return {};
+  }
+}
 
 const playCache = new Map();
 
