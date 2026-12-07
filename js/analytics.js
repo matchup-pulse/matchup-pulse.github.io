@@ -66,10 +66,23 @@ function cleanPlayText(rawText) {
   return rawText
     .replace(/\s*\([^)]*Kick[^)]*\)/i, "")
     .replace(/\s*\(\d+:\d+\s*-\s*\d+\w+\)/g, "")
+    .replace(/Field Goal/i, "FG")
     .trim();
 }
 
-async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
+function getPlayFantasyWeight(text, sport) {
+  const t = text.toLowerCase();
+  if (sport === "ffl") {
+    if (t.includes("touchdown") || t.includes("td")) return 6;
+    if (t.includes("two-point") || t.includes("2pt")) return 2;
+    if (t.includes("field goal") || t.includes("fg")) return 3;
+    if (t.includes("safety")) return 2;
+    return 1;
+  }
+  return 4;
+}
+
+async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged, surgePts = 0) {
   const sport = state.activeTeam?.sport;
   const leagueId = state.activeTeam?.leagueId;
   const myTeamId = Number(state.activeTeam?.teamId);
@@ -128,11 +141,10 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
       return comps.some(c => proTeamIds.has(String(c.team?.id)));
     });
 
-    const windowStartMs = startDt.getTime() - 8 * 60 * 1000;
+    const windowStartMs = startDt.getTime() - 12 * 60 * 1000;
     const windowEndMs = endDt.getTime() + 4 * 60 * 1000;
 
-    let bestMatch = null;
-    let bestTimeDiff = Infinity;
+    const matchedPlays = [];
 
     for (const ev of matchingEvents) {
       if (sport === "fba") continue;
@@ -157,20 +169,36 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged) {
         const playTs = play.wallclock ? new Date(play.wallclock).getTime() : null;
         if (playTs && !isNaN(playTs)) {
           if (playTs >= windowStartMs && playTs <= windowEndMs) {
-            const diff = Math.abs(endDt.getTime() - playTs);
-            if (diff < bestTimeDiff) {
-              bestTimeDiff = diff;
-              bestMatch = cleanPlayText(text);
+            const cleaned = cleanPlayText(text);
+            if (!matchedPlays.some(p => p.text === cleaned)) {
+              matchedPlays.push({
+                text: cleaned,
+                weight: getPlayFantasyWeight(text, sport),
+                ts: playTs
+              });
             }
           }
-        } else if (!bestMatch) {
-          bestMatch = cleanPlayText(text);
         }
       }
     }
 
-    playCache.set(cacheKey, bestMatch);
-    return bestMatch;
+    if (!matchedPlays.length) {
+      playCache.set(cacheKey, null);
+      return null;
+    }
+
+    matchedPlays.sort((a, b) => b.weight - a.weight || b.ts - a.ts);
+
+    const topPlays = matchedPlays.slice(0, 2);
+    const totalExplainedWeight = topPlays.reduce((acc, p) => acc + p.weight, 0);
+    let summary = topPlays.map(p => p.text).join(" + ");
+
+    if (surgePts >= totalExplainedWeight + 4.5) {
+      summary += " & yardage/receptions";
+    }
+
+    playCache.set(cacheKey, summary);
+    return summary;
   } catch (e) {
     return null;
   }
@@ -351,12 +379,11 @@ export function renderBiggestSwing(weekNum, rows, isCat, isSeasonStandings) {
   card.style.display = "block";
 
   if (!isCat && !isSeasonStandings && (Math.abs(myScoreDiff) >= 0.5 || Math.abs(oppScoreDiff) >= 0.5)) {
-    const scoreTag = mySurged
-      ? `+${myScoreDiff.toFixed(1)} pts`
-      : `+${oppScoreDiff.toFixed(1)} pts`;
+    const absSurgePts = Math.abs(mySurged ? myScoreDiff : oppScoreDiff);
+    const scoreTag = `+${absSurgePts.toFixed(1)} pts`;
     const whoTag = mySurged ? myName : oppName;
 
-    resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged).then(playDesc => {
+    resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged, absSurgePts).then(playDesc => {
       if (playDesc && document.getElementById("swingCause")?.textContent === fallbackCauseText) {
         document.getElementById("swingCause").textContent = `${playDesc} (${whoTag} ${scoreTag})`;
       }
