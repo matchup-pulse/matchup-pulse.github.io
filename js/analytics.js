@@ -156,7 +156,6 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged, surgePts
       const sumData = await sumRes.json();
 
       const scoringPlays = sumData.scoringPlays || [];
-const scoringPlays = sumData.scoringPlays || [];
       for (const play of scoringPlays) {
         const text = play.text || "";
         if (!text) continue;
