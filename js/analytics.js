@@ -156,6 +156,7 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged, surgePts
       const sumData = await sumRes.json();
 
       const scoringPlays = sumData.scoringPlays || [];
+const scoringPlays = sumData.scoringPlays || [];
       for (const play of scoringPlays) {
         const text = play.text || "";
         if (!text) continue;
@@ -167,16 +168,16 @@ async function resolvePlayForSwing(weekNum, prevRow, peakRow, mySurged, surgePts
         if (!matchedStarter) continue;
 
         const playTs = play.wallclock ? new Date(play.wallclock).getTime() : null;
-        if (playTs && !isNaN(playTs)) {
-          if (playTs >= windowStartMs && playTs <= windowEndMs) {
-            const cleaned = cleanPlayText(text);
-            if (!matchedPlays.some(p => p.text === cleaned)) {
-              matchedPlays.push({
-                text: cleaned,
-                weight: getPlayFantasyWeight(text, sport),
-                ts: playTs
-              });
-            }
+        const inWindow = !playTs || isNaN(playTs) || (playTs >= windowStartMs && playTs <= windowEndMs);
+
+        if (inWindow) {
+          const cleaned = cleanPlayText(text);
+          if (!matchedPlays.some(p => p.text === cleaned)) {
+            matchedPlays.push({
+              text: cleaned,
+              weight: getPlayFantasyWeight(text, sport),
+              ts: playTs || endDt.getTime()
+            });
           }
         }
       }
